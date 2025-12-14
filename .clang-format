@@ -1,0 +1,25 @@
+# 基于 LLVM 风格进行自定义（也可基于 Google、Mozilla 等）
+BasedOnStyle: LLVM
+# 缩进宽度（比如设置为 4 个空格）
+IndentWidth: 4
+# Tab 宽度（和缩进宽度保持一致，或根据需求调整）
+TabWidth: 4
+# 禁止使用 Tab 键缩进，全部用空格
+UseTab: Never
+# 每行代码的最大字符数限制
+ColumnLimit: 1000
+# 括号风格（例如 Attach 表示括号和语句在同一行，像 function(){}）
+BreakBeforeBraces: Attach
+# 函数参数如果换行，是否对齐到第一个参数
+AlignAfterOpenBracket: Align
+# 指针/引用的对齐方式（例如将 * 和 & 靠近变量名，int* ptr;）
+PointerAlignment: Left
+# 循环和条件语句的大括号，即使只有一行代码也强制加括号
+AlwaysBreakAfterDefinitionReturnType: None
+# 命名空间的大括号风格
+NamespaceIndentation: All
+# switch case 的缩进（Indent 表示 case 相对于 switch 缩进，None 表示不缩进）
+IndentCaseLabels: true
+
+# 新增配置：避免函数声明参数整体换行导致类型单独成行
+AllowAllParametersOfDeclarationOnNextLine: false

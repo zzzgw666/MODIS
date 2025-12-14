@@ -1,0 +1,85 @@
+# CC = gcc
+# TARGET = kvstore 
+# SRCS = kvstore.c reactor.c ntyco.c proactor.c kvs_array.c kvs_rbtree.c
+# INC = -I ./NtyCo/core/
+# LIBS = -L ./NtyCo/ -lntyco -luring
+
+# all:
+# 	$(CC) -o $(TARGET) $(SRCS)  $(INC) $(LIBS)
+# clean:
+# 	rm -rf $(TARGET)
+
+
+
+
+
+# 编译器定义
+CC = gcc
+
+# 编译和链接标志
+# -I: 指定头文件搜索路径
+# -L: 指定库文件搜索路径
+# -l: 指定要链接的库
+FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
+
+# 主程序的源文件列表
+SRCS = kvstore.c ntyco.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c
+
+# 测试程序的源文件列表
+TESTCASE_SRCS = Testcase.c
+
+# 最终生成的目标文件名
+TARGET = kvstore
+
+# 需要先行编译的子目录（依赖库）
+SUBDIR = ./NtyCo/
+
+# 测试程序的目标文件名
+TESTCASE = Testcase
+
+# 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
+OBJS = $(SRCS:.c=.o)
+
+
+# 默认目标 "all"，执行 `make` 时会运行这个
+# 它依赖于三个子目标：先编译 SUBDIR，然后编译 TARGET，最后编译 TESTCASE
+all: $(SUBDIR) $(TARGET) $(TESTCASE)
+
+# 如何构建子目录 (SUBDIR)
+# $@ 代表目标名，即 ./NtyCo/
+# -C 参数让 make 先切换到该目录再执行 make
+$(SUBDIR): ECHO
+	make -C $@
+
+# 一个伪目标，用来打印信息
+ECHO:
+	@echo "--- Building Subdirectory: $(SUBDIR) ---"
+
+
+# 如何构建主程序 (TARGET)
+# 它依赖于所有的 .o 文件
+# $@: 目标名 (kvstore)
+# $^: 所有的依赖名 (所有的 .o 文件)
+$(TARGET): $(OBJS)
+	$(CC) -o $@ $^ $(FLAGS)
+
+
+# 如何构建测试程序 (TESTCASE)
+# 它只依赖于自己的源文件
+$(TESTCASE): $(TESTCASE_SRCS)
+	$(CC) -o $@ $^
+
+
+# 通用规则（模式规则）：如何从 .c 文件生成 .o 文件
+# %.o: %.c 匹配所有 .o 和 .c 的文件对
+# -c: 只编译，不链接
+# $^: 依赖名 (即 .c 文件)
+# $@: 目标名 (即 .o 文件)
+%.o: %.c
+	$(CC) $(FLAGS) -c $^ -o $@
+
+
+# 清理规则，执行 `make clean` 时会运行这个
+# 删除所有生成的文件，让项目目录恢复干净
+clean:
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE)
