@@ -23,7 +23,7 @@ CC = gcc
 FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
 
 # 主程序的源文件列表
-SRCS = kvstore.c ntyco.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c
+SRCS = kvstore.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS = Testcase.c
@@ -82,4 +82,4 @@ $(TESTCASE): $(TESTCASE_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE)
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt

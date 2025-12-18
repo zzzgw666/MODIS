@@ -39,13 +39,14 @@ void testcase(int connfd, char *msg, char *pattern, char *casename){
     char result[MAX_MSG_LENGTH] = {0};
     recv_msg(connfd, result, MAX_MSG_LENGTH);
     if(strcmp(result, pattern) == 0){
-        printf("==>PASS -> %s\n", casename);
+        // printf("==>PASS -> %s\n", casename);
     }else{
         printf("==> FAILED -> %s, '%s' != '%s'\n", casename, result, pattern);  
     }
 }
 
 int connect_tcpserver(const char *ip, unsigned short port){
+
     int connfd = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in server_addr;
 
@@ -68,13 +69,15 @@ void array_testcase_w(int connfd, int count){
     struct timeval tv_begin;
     gettimeofday(&tv_begin, NULL);
     for (int i = 0; i < count; i++) {
-        testcase(connfd, "SET Teacher zzzgw", "OK\r\n", "SET-Teacher");
-        testcase(connfd, "GET Teacher", "zzzgw\r\n", "GET-Teacher");
-        testcase(connfd, "MOD Teacher zzzgw666", "OK\r\n", "MOD-Teacher");
-        testcase(connfd, "GET Teacher", "zzzgw666\r\n", "GET-Teacher");
-        testcase(connfd, "EXIST Teacher", "EXIST\r\n", "EXIST-Teacher");
-        testcase(connfd, "DEL Teacher", "DEL OK\r\n", "DEL-Teacher");
-        testcase(connfd, "EXIST Teacher", "NO EXIST\r\n", "EXIST-Teacher");
+
+        testcase(connfd,    "SET Teacher zzzgw",         "OK\r\n",            "SET-Teacher");
+        testcase(connfd,    "GET Teacher",               "zzzgw\r\n",         "GET-Teacher");
+        testcase(connfd,    "MOD Teacher zzzgw666",      "OK\r\n",            "MOD-Teacher");
+        testcase(connfd,    "GET Teacher",               "zzzgw666\r\n",      "GET-Teacher");
+        testcase(connfd,    "EXIST Teacher",             "EXIST\r\n",         "EXIST-Teacher");
+        testcase(connfd,    "DEL Teacher",               "DEL OK\r\n",        "DEL-Teacher");
+        testcase(connfd,    "EXIST Teacher",             "NO EXIST\r\n",      "EXIST-Teacher");
+        
     }
      struct timeval tv_end;
      gettimeofday(&tv_end, NULL);
@@ -140,11 +143,13 @@ void rbtree_testcase_w_2(int connfd, int count){
 
         testcase(connfd, cmd, result, "RGET-Teacher");
     }
+
     for (int i = 0; i < count; i++) {
         char cmd[128] = {0};
-        snprintf(cmd, 128, "RMOD Teacher%d zzzgw%d", i, i);
+        snprintf(cmd, 128, "RMOD Teacher%d zzzgw%d", i, i + 1000);
         testcase(connfd, cmd, "OK\r\n", "RMOD-Teacher");
     }
+
     struct timeval tv_end;
     gettimeofday(&tv_end, NULL);
     int time_used = TIME_SUB_MS(tv_end, tv_begin);
@@ -184,8 +189,8 @@ int main(int argc, char *argv[]){
     // rbtree_testcase_w(connfd, 100000);
 
 
-    // rbtree_testcase_w_2(connfd, 100000);
+    rbtree_testcase_w_2(connfd, 100000);
 
-    hash_testcase(connfd);
+    // hash_testcase(connfd);
     return 0;
 }

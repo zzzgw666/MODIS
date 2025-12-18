@@ -15,6 +15,9 @@ extern kvs_rbtree_t global_rbtree;
 extern kvs_hash_t global_hash;
 #endif
 
+
+msg_buffer_t msg_buffer;
+
 /**
  * msg: request message
  * length: length of request message
@@ -27,7 +30,7 @@ void* kvs_malloc(size_t size) { return malloc(size); }
 void kvs_free(void* ptr) { return free(ptr); }
 
 const char* command[] = {"SET",  "GET",    "DEL",  "MOD",  "EXIST", "RSET", "RGET",  "RDEL",
-                         "RMOD", "REXIST", "HSET", "HGET", "HDEL",  "HMOD", "HEXIST"
+                         "RMOD", "REXIST", "HSET", "HGET", "HDEL",  "HMOD", "HEXIST", "SAVE"
 
 };
 
@@ -55,7 +58,10 @@ enum {
     KVS_CMD_HMOD,
     KVS_CMD_HEXIST,
 
+    KVS_CMD_SAVE,
+
     KVS_CMD_COUNT,
+
 };
 
 const char* response[] = {
@@ -76,15 +82,16 @@ int kvs_split_token(char* msg, char* tokens[]) {
         tokens[idx++] = token;
         token = strtok(NULL, " "); //请继续你上一个任务
     }
-
+    // memset(msg, 0, sizeof(msg));
     return idx;
 }
+
 /*
 tokens[0]:SET
 tokens[1]:key
 tokens[2]:value
-
 */
+
 int kvs_filter_protocol(char** tokens, int count, char* response) {
     if (tokens == NULL || count == 0 || response == NULL)
         return -1;
@@ -96,7 +103,7 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
         }
     }
 
-    int length = 0;
+    int length = -1;
     int ret = 0;
 
     char* key = tokens[1];
@@ -264,8 +271,14 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
             break;
 #endif
 
+        case KVS_CMD_SAVE:
+            flush_buffer_to_file(&msg_buffer);
+            length = sprintf(response, "SAVE SUCCESSFUL\r\n");
+            break;
         default:
             assert(0);
+            return -1;
+            // assert(0);
     }
     return length;
 }
@@ -275,7 +288,7 @@ int kvs_protocol(char* msg, int length, char* response) {
     if (msg == NULL || length <= 0 || response == NULL)
         return -1;
 
-    // printf("kvs_protocol recv: %d: %s\n", length, msg);
+    // printf("len %d: msg %s\n", length, msg);
 
     char* tokens[KVS_MAX_TOKENS] = {0};
     int count = kvs_split_token(msg, tokens);
@@ -284,8 +297,108 @@ int kvs_protocol(char* msg, int length, char* response) {
         return -1;
 
     // memcpy(response, msg, length);
-    return kvs_filter_protocol(tokens, count, response);
+
+    int ret = kvs_filter_protocol(tokens, count, response);
+
+    return ret;
 }
+
+
+void flush_buffer_to_file(msg_buffer_t *msg_buffer) {
+    // 1. 打开文件（追加模式）
+    FILE* file = fopen(LOG_FILE, "a");
+    if (file == NULL) {
+        perror("刷盘时打开文件失败");
+        // 在实际应用中，这里需要有错误处理逻辑
+        return;
+    }
+
+    // 2. 写入数据
+    // printf("flush: %s, msg_buffer->mLength: length: %d\n",msg_buffer->msgs, msg_buffer->mLength);
+    fwrite(msg_buffer->msgs, 1, msg_buffer->mLength, file);
+
+    // 3. 立刻关闭文件
+    fclose(file);
+
+    memset(msg_buffer->msgs, 0, msg_buffer->mLength);
+    msg_buffer->mLength = 0; // 清空内存缓冲区
+    // printf("[System] 缓冲区已安全刷入磁盘并关闭文件。\n");
+}
+
+//增量式持久化
+int kvs_protocol_incremental_persistence(char* msg, int length, char* response) {
+
+    //命令的执行
+    char* msg_ = (char*)kvs_malloc(length + 1);
+    memcpy(msg_, msg, length);
+
+    int ret = kvs_protocol(msg, length, response);
+
+    if (ret == -1)
+        return -1;
+
+    if (strncmp(msg_, "SAVE", 4) == 0) {
+        // printf("@@@@ SAVE\n");
+        kvs_free(msg_);
+        return ret;
+    }
+
+    //执行完再缓存一下
+    if (length > MAX_MSG_BUFFER_LENGTH) {
+        printf("cmd length too long\n");
+        kvs_free(msg_);
+        return 0;
+    }
+
+    if (msg_buffer.mLength + length + 2 > MAX_MSG_BUFFER_LENGTH) {
+        // printf("!! msg_ : %s\n", msg_);
+        flush_buffer_to_file(&msg_buffer);
+    }
+
+    memcpy(msg_buffer.msgs + msg_buffer.mLength, msg_, length);
+    msg_buffer.mLength += length;
+    msg_buffer.msgs[msg_buffer.mLength] = '\n';
+    msg_buffer.mLength++;
+
+    kvs_free(msg_);
+    return ret;
+}
+
+void load_and_replay_commands(){
+     FILE* file = fopen(LOG_FILE, "r");
+      if (file == NULL) {
+        printf("[Loader] 日志文件 '%s' 不存在，作为新服务启动。\n", LOG_FILE);
+        return;
+    }
+    printf("[Loader] 发现历史日志，开始从 '%s' 加载并重放指令...\n", LOG_FILE);
+
+     // 准备一个临时的行缓冲区和一个响应区
+    // char *line_buffer = (char *)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
+    char line_buffer[MAX_MSG_BUFFER_LENGTH];
+    char replay_response[MAX_MSG_BUFFER_LENGTH];
+
+    // 2. 循环逐行读取文件
+    while (fgets(line_buffer, sizeof(line_buffer), file) != NULL) {
+        // a. fgets会把末尾的换行符'\n'也读进来，我们需要去掉它
+        line_buffer[strcspn(line_buffer, "\n")] = 0;
+
+        int len = strlen(line_buffer);
+        // b. 如果是空行，则跳过
+        if (len == 0) {
+            continue;
+        }
+
+        // c. 【核心】调用协议函数，重放指令
+        // 在重放期间，我们通常不关心 response 的内容，因为目的只是恢复状态
+        kvs_protocol(line_buffer, len, replay_response);
+        // printf("replay_response: %s\n",replay_response);
+    }
+
+    // 3. 关闭文件
+    fclose(file);
+    printf("[Loader] 所有历史指令已重放完毕，服务状态已恢复。\n");
+}
+
 
 int init_kvengine(void) {
 
@@ -303,7 +416,9 @@ int init_kvengine(void) {
     memset(&global_hash, 0, sizeof(kvs_hash_t));
     kvs_hash_create(&global_hash);
 #endif
-
+    
+    msg_buffer.msgs = (char *)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
+    msg_buffer.mLength = 0;
     return 0;
 }
 
@@ -319,6 +434,9 @@ void dest_kvengine(void) {
 #if ENABLE_HASH
     kvs_hash_destory(&global_hash);
 #endif
+
+    kvs_free(msg_buffer.msgs);
+    msg_buffer.mLength = 0;
 }
 
 int main(int argc, char* argv[]) {
@@ -331,8 +449,11 @@ int main(int argc, char* argv[]) {
 
     init_kvengine();
 
+    load_and_replay_commands();
+
 #if (NETWORK_SELECT == NETWORK_REACTOR)
-    reactor_start(port, kvs_protocol);
+    // reactor_start(port, kvs_protocol);
+    reactor_start(port, kvs_protocol_incremental_persistence);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_NTYCO)

@@ -9,7 +9,7 @@
 #define NETWORK_NTYCO       2
 
 
-#define NETWORK_SELECT NETWORK_PROACTOR
+#define NETWORK_SELECT NETWORK_REACTOR
 
 typedef int (*msg_handler)(char *msg, int length, char *response);
 
@@ -52,9 +52,6 @@ int kvs_array_exsit(kvs_array_t *inst,char *key);
 
 #if ENABLE_RBTREE
 
-
-
-
 #define RED				1
 #define BLACK 			2
 
@@ -79,10 +76,6 @@ typedef struct _rbtree {
 	rbtree_node *root;
 	rbtree_node *nil;
 } rbtree;
-
-
-
-
 
 typedef struct _rbtree kvs_rbtree_t;
 
@@ -155,6 +148,20 @@ int kvs_hash_create(hashtable_t* hash);
 #endif
 
 
+// #define MAX_MSG_BUFFER_LENGTH 1000000
+#define MAX_MSG_BUFFER_LENGTH 1024
+
+
+
+#define LOG_FILE "server_commands.txt"
+
+typedef struct msg_buffer_s{
+	char *msgs;
+	int mLength;
+} msg_buffer_t;
+void flush_buffer_to_file(msg_buffer_t *msg_buffer);
+int kvs_protocol_incremental_persistence(char* msg, int length, char* response);
+void load_and_replay_commands();
 
 
 
