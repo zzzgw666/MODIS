@@ -23,6 +23,11 @@ extern int ntyco_start(unsigned short port, msg_handler handler);
 #define ENABLE_RBTREE		1
 #define ENABLE_HASH			1
 
+
+
+
+
+
 #if ENABLE_ARRAY
 
 typedef struct kvs_array_item_s{
@@ -155,10 +160,36 @@ int kvs_hash_create(hashtable_t* hash);
 
 #define LOG_FILE "server_commands.txt"
 
+#define LOG_FILE_FULL_PERSISTENCE "full_persistence.txt"
+
 typedef struct msg_buffer_s{
 	char *msgs;
 	int mLength;
 } msg_buffer_t;
+
+
+#define KVS_FULL_PERSISTENCE 1
+
+#if KVS_FULL_PERSISTENCE
+
+typedef struct kvs_pair_s{
+    char *key;
+    char *value;
+	struct kvs_pair_s *next;
+} kvs_pair_t;
+
+
+typedef struct kvs_pair_collection_s{
+    kvs_pair_t *table;
+    int count;
+}kvs_collection_t;
+
+int kvs_rbtree_load_in_file(rbtree* T);
+void load_kv_data();
+
+#endif
+
+
 void flush_buffer_to_file(msg_buffer_t *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char* response);
 void load_and_replay_commands();

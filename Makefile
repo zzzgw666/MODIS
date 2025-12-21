@@ -82,4 +82,4 @@ $(TESTCASE): $(TESTCASE_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt full_persistence.txt

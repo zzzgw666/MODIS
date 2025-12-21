@@ -30,8 +30,7 @@ void* kvs_malloc(size_t size) { return malloc(size); }
 void kvs_free(void* ptr) { return free(ptr); }
 
 const char* command[] = {"SET",  "GET",    "DEL",  "MOD",  "EXIST", "RSET", "RGET",  "RDEL",
-                         "RMOD", "REXIST", "HSET", "HGET", "HDEL",  "HMOD", "HEXIST", "SAVE"
-
+                         "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL",  "HMOD", "HEXIST", "SAVE"
 };
 
 enum {
@@ -50,6 +49,8 @@ enum {
     KVS_CMD_RDEL,
     KVS_CMD_RMOD,
     KVS_CMD_REXIST,
+    KVS_CMD_RSAVE,
+
 
     // hash
     KVS_CMD_HSET,
@@ -215,6 +216,20 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
                 length = sprintf(response, "NO EXIST\r\n");
             }
             break;
+
+#if KVS_FULL_PERSISTENCE
+        case KVS_CMD_RSAVE:
+            ret = kvs_rbtree_load_in_file(&global_rbtree);
+            if(ret < 0){
+               length = sprintf(response, "ERROR\r\n"); 
+            }else if(ret == 0){
+                length = sprintf(response, "RSAVE SUCCESSFUL\r\n");
+            }
+            
+            break;
+
+#endif
+
 #endif
 
 #if ENABLE_HASH
@@ -275,6 +290,14 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
             flush_buffer_to_file(&msg_buffer);
             length = sprintf(response, "SAVE SUCCESSFUL\r\n");
             break;
+
+// #if KVS_FULL_PERSISTENCE
+        // case KVS_CMD_SAVE:
+        //     flush_buffer_to_file(&msg_buffer);
+        //     length = sprintf(response, "SAVE SUCCESSFUL\r\n");
+        //     break;
+// #endif
+
         default:
             assert(0);
             return -1;
@@ -302,6 +325,8 @@ int kvs_protocol(char* msg, int length, char* response) {
 
     return ret;
 }
+
+
 
 
 void flush_buffer_to_file(msg_buffer_t *msg_buffer) {
@@ -334,11 +359,13 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char* response) 
 
     int ret = kvs_protocol(msg, length, response);
 
-    if (ret == -1)
+    if (ret == -1) {
+        kvs_free(msg_);
         return -1;
+    }
 
     if (strncmp(msg_, "SAVE", 4) == 0) {
-        // printf("@@@@ SAVE\n");
+
         kvs_free(msg_);
         return ret;
     }
@@ -346,6 +373,7 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char* response) 
     //执行完再缓存一下
     if (length > MAX_MSG_BUFFER_LENGTH) {
         printf("cmd length too long\n");
+
         kvs_free(msg_);
         return 0;
     }
@@ -363,6 +391,54 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char* response) 
     kvs_free(msg_);
     return ret;
 }
+
+
+
+#if KVS_FULL_PERSISTENCE
+
+void load_kv_data() {
+    // 1. 打开全量快照文件
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "r");
+    if (file == NULL) {
+        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        return;
+    }
+
+    printf("[Snapshot-Loader] 正在从 '%s' 加载数据到红黑树...\n", LOG_FILE_FULL_PERSISTENCE);
+
+    char line[MAX_VALUE_LEN + MAX_KEY_LEN];
+    char key[MAX_KEY_LEN];   // 假设 key 不超过 255 字节 
+    char value[MAX_VALUE_LEN]; // 假设 value 不超过 255 字节
+    int count = 0;
+
+    // 2. 逐行读取
+    while (fgets(line, sizeof(line), file) != NULL) {
+        // 去掉末尾换行符
+        line[strcspn(line, "\n")] = 0;
+
+        // 3. 解析 key 和 value
+        // 使用 sscanf 解析以空格分隔的两个字符串
+        // %s 读取到空格为止，%[^\n] 读取剩下的所有内容（包括带空格的 value）
+        if (sscanf(line, "%s %[^\n]", key, value) >= 2) {
+            
+            // 4. 调用你现有的 set 函数插入红黑树
+            int ret = kvs_rbtree_set(&global_rbtree, key, value);
+            
+            if (ret == 0) {
+                count++;
+            } else if (ret == 1) {
+                // 如果快照里有重复的 key（理论上 RSAVE 不会产生这种情况）
+                // printf("[Warning] Key '%s' already exists.\n", key);
+            }
+        }
+    }
+
+    // 5. 关闭文件
+    fclose(file);
+    printf("[Snapshot-Loader] 加载完毕，共成功导入 %d 条记录。\n", count);
+}
+
+#endif
 
 void load_and_replay_commands(){
      FILE* file = fopen(LOG_FILE, "r");
@@ -451,17 +527,19 @@ int main(int argc, char* argv[]) {
 
     load_and_replay_commands();
 
+    load_kv_data();
+
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     // reactor_start(port, kvs_protocol);
     reactor_start(port, kvs_protocol_incremental_persistence);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_NTYCO)
-    ntyco_start(port, kvs_protocol);
+    ntyco_start(port, kvs_protocol_incremental_persistence);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_PROACTOR)
-    proactor_start(port, kvs_protocol);
+    proactor_start(port, kvs_protocol_incremental_persistence);
 #endif
 
     dest_kvengine();

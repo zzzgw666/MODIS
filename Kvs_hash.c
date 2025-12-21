@@ -192,7 +192,7 @@ char * kvs_hash_get(hashtable_t *hash, char *key) {
 
 
 int kvs_hash_mod(hashtable_t *hash, char *key, char *value){
-    if (!hash || !key)
+    if (!hash || !key || !value)
         return -1;
 
     int idx = _hash(key, MAX_TABLE_SIZE);

@@ -324,6 +324,35 @@ rbtree_node* rbtree_search(rbtree* T, KEY_TYPE key) {
     return T->nil;
 }
 
+
+
+#if KVS_FULL_PERSISTENCE
+
+void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collection) {
+    if (node != T->nil) {
+        rbtree_traversal(T, node->left, kvs_collection);
+
+        kvs_pair_t* kvs_pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
+        // printf("key:%s, value:%s\n", node->key, (char*)node->value);
+        // kvs_pair->key = (char*)malloc(sizeof(node->key));
+        // memset(kvs_pair->key,0,sizeof(sizeof(node->key)));
+
+
+        // kvs_pair->value = (char*)malloc(sizeof(node->value));
+        // memset(kvs_pair->value,0,sizeof(sizeof(node->value)));
+
+        kvs_pair->key = node->key;
+        kvs_pair->value = node->value;
+
+        kvs_pair->next = kvs_collection->table;
+        kvs_collection->table = kvs_pair;
+
+        rbtree_traversal(T, node->right, kvs_collection);
+    }
+}
+
+#elif
+
 void rbtree_traversal(rbtree* T, rbtree_node* node) {
     if (node != T->nil) {
         rbtree_traversal(T, node->left);
@@ -336,6 +365,9 @@ void rbtree_traversal(rbtree* T, rbtree_node* node) {
         rbtree_traversal(T, node->right);
     }
 }
+
+#endif
+
 
 #if 0
 int main() {
@@ -542,3 +574,55 @@ int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key){
     }
 	return 0;
 }
+
+
+#if KVS_FULL_PERSISTENCE
+
+int kvs_rbtree_load_in_file(rbtree* T) {
+
+
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "w");
+    if (file == NULL) {
+        perror("无法打开或创建全量持久化文件");
+        return -1;
+    }
+
+    kvs_collection_t collection;
+
+    memset(&collection, 0, sizeof(kvs_collection_t));
+
+    rbtree_traversal(T, T->root, &collection);
+
+    // LOG_FILE_FULL_PERSISTENCE
+    // 1. 以 "w" (写入) 模式打开文件。
+    //    "w" 模式会自动处理：如果文件存在，则清空内容；如果文件不存在，则创建。
+
+    printf("[Snapshot] 开始将数据写入到 %s ...\n", LOG_FILE_FULL_PERSISTENCE);
+
+    // 2. 遍历链表
+    kvs_pair_t* current = collection.table;
+    int count = 0;
+    while (current != NULL) {
+        // 3. 将每个键值对格式化后写入文件
+        //    格式为: "key value\n"
+        //    我们使用 fprintf 来进行格式化写入。
+        fprintf(file, "%s %s\n", current->key, current->value);
+
+        kvs_pair_t* current_tmp = current;
+
+        current = current->next;
+        // kvs_free(current_tmp->key);
+        // kvs_free(current_tmp->value);
+        kvs_free(current_tmp);
+
+        count++;
+    }
+
+    // 4. 关闭文件，确保所有内容都已刷入磁盘
+    fclose(file);
+
+    printf("[Snapshot] 全量持久化完成，共写入 %d 条记录到 %s。\n", count, LOG_FILE_FULL_PERSISTENCE);
+    return 0;
+}
+
+#endif
