@@ -58,7 +58,7 @@ static int _hash(char *key, int size) {
 
 hashnode_t *_create_node(char *key, char *value) {
 
-	hashnode_t *node = (hashnode_t*)malloc(sizeof(hashnode_t));
+	hashnode_t *node = (hashnode_t*)kvs_malloc(sizeof(hashnode_t));
 	if (!node) return NULL;
 	
 	strncpy(node->key, key, MAX_KEY_LEN);
@@ -74,7 +74,7 @@ int init_hashtable(hashtable_t *hash) {
 
 	if (!hash) return -1;
 
-	hash->nodes = (hashnode_t**)malloc(sizeof(hashnode_t*) * MAX_TABLE_SIZE);
+	hash->nodes = (hashnode_t**)kvs_malloc(sizeof(hashnode_t*) * MAX_TABLE_SIZE);
 	if (!hash->nodes) return -1;
 
 	hash->max_slots = MAX_TABLE_SIZE;

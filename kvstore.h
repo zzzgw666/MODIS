@@ -1,9 +1,16 @@
 #ifndef __KV_STORE_H__
 #define __KV_STORE_H__
+
 #include<stddef.h>
 #include<stdio.h>
 #include<string.h>
 #include <stdlib.h>
+#include"Mem_pool.h"
+
+
+#define ENABLE_MEM_POOL 1
+
+
 #define NETWORK_REACTOR     0
 #define NETWORK_PROACTOR    1
 #define NETWORK_NTYCO       2
@@ -18,15 +25,9 @@ extern int proactor_start(unsigned short port, msg_handler handler);
 extern int ntyco_start(unsigned short port, msg_handler handler);
 
 
-
 #define ENABLE_ARRAY		1
 #define ENABLE_RBTREE		1
 #define ENABLE_HASH			1
-
-
-
-
-
 
 #if ENABLE_ARRAY
 
@@ -189,12 +190,9 @@ void load_kv_data();
 
 #endif
 
-
 void flush_buffer_to_file(msg_buffer_t *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char* response);
 void load_and_replay_commands();
-
-
 
 void *kvs_malloc(size_t size);
 void kvs_free(void *ptr);

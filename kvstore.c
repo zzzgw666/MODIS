@@ -15,7 +15,6 @@ extern kvs_rbtree_t global_rbtree;
 extern kvs_hash_t global_hash;
 #endif
 
-
 msg_buffer_t msg_buffer;
 
 /**
@@ -24,14 +23,50 @@ msg_buffer_t msg_buffer;
  * response: need to send
  * @return length of response
  */
+static mp_pool_t g_kvs_pool;
+static int g_kvs_pool_inited = 0;
 
-void* kvs_malloc(size_t size) { return malloc(size); }
+/* 懒初始化一次内存池 */
+static void kvs_pool_init_once(void) {
+    if (!g_kvs_pool_inited) {
+        /* 例如 4096 一页，你也可以根据项目需要调 */
+        int ret = mp_create(&g_kvs_pool, MP_MAX_ALLOC_FROM_POOL);
+        if (ret != 0) {
+            /* 这里你可以选择直接 fallback 到 malloc，或者直接报错退出 */
+            fprintf(stderr, "mp_create for kvs failed, fallback to malloc\n");
+            g_kvs_pool_inited = -1; // 标记失败
+            return;
+        }
+        g_kvs_pool_inited = 1;
+    }
+}
 
-void kvs_free(void* ptr) { return free(ptr); }
+void* kvs_malloc(size_t size) {
+#if ENABLE_MEM_POOL
+    kvs_pool_init_once();
 
-const char* command[] = {"SET",  "GET",    "DEL",  "MOD",  "EXIST", "RSET", "RGET",  "RDEL",
-                         "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL",  "HMOD", "HEXIST", "SAVE"
-};
+    /* 如果内存池创建失败，就退回到系统 malloc */
+    if (g_kvs_pool_inited != 1) {
+        return malloc(size);
+    }
+    return mp_alloc(&g_kvs_pool, size);
+
+#else
+    return malloc(size);
+#endif
+}
+
+void kvs_free(void* ptr) {
+
+#if ENABLE_MEM_POOL
+    mp_free_large(&g_kvs_pool, ptr);
+
+#else
+    return free(ptr);
+#endif
+}
+
+const char* command[] = {"SET", "GET", "DEL", "MOD", "EXIST", "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "SAVE"};
 
 enum {
 
@@ -50,7 +85,6 @@ enum {
     KVS_CMD_RMOD,
     KVS_CMD_REXIST,
     KVS_CMD_RSAVE,
-
 
     // hash
     KVS_CMD_HSET,
@@ -220,12 +254,12 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_RSAVE:
             ret = kvs_rbtree_load_in_file(&global_rbtree);
-            if(ret < 0){
-               length = sprintf(response, "ERROR\r\n"); 
-            }else if(ret == 0){
+            if (ret < 0) {
+                length = sprintf(response, "ERROR\r\n");
+            } else if (ret == 0) {
                 length = sprintf(response, "RSAVE SUCCESSFUL\r\n");
             }
-            
+
             break;
 
 #endif
@@ -291,12 +325,12 @@ int kvs_filter_protocol(char** tokens, int count, char* response) {
             length = sprintf(response, "SAVE SUCCESSFUL\r\n");
             break;
 
-// #if KVS_FULL_PERSISTENCE
-        // case KVS_CMD_SAVE:
-        //     flush_buffer_to_file(&msg_buffer);
-        //     length = sprintf(response, "SAVE SUCCESSFUL\r\n");
-        //     break;
-// #endif
+            // #if KVS_FULL_PERSISTENCE
+            // case KVS_CMD_SAVE:
+            //     flush_buffer_to_file(&msg_buffer);
+            //     length = sprintf(response, "SAVE SUCCESSFUL\r\n");
+            //     break;
+            // #endif
 
         default:
             assert(0);
@@ -326,10 +360,7 @@ int kvs_protocol(char* msg, int length, char* response) {
     return ret;
 }
 
-
-
-
-void flush_buffer_to_file(msg_buffer_t *msg_buffer) {
+void flush_buffer_to_file(msg_buffer_t* msg_buffer) {
     // 1. 打开文件（追加模式）
     FILE* file = fopen(LOG_FILE, "a");
     if (file == NULL) {
@@ -392,8 +423,6 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char* response) 
     return ret;
 }
 
-
-
 #if KVS_FULL_PERSISTENCE
 
 void load_kv_data() {
@@ -407,7 +436,7 @@ void load_kv_data() {
     printf("[Snapshot-Loader] 正在从 '%s' 加载数据到红黑树...\n", LOG_FILE_FULL_PERSISTENCE);
 
     char line[MAX_VALUE_LEN + MAX_KEY_LEN];
-    char key[MAX_KEY_LEN];   // 假设 key 不超过 255 字节 
+    char key[MAX_KEY_LEN];     // 假设 key 不超过 255 字节
     char value[MAX_VALUE_LEN]; // 假设 value 不超过 255 字节
     int count = 0;
 
@@ -420,11 +449,12 @@ void load_kv_data() {
         // 使用 sscanf 解析以空格分隔的两个字符串
         // %s 读取到空格为止，%[^\n] 读取剩下的所有内容（包括带空格的 value）
         if (sscanf(line, "%s %[^\n]", key, value) >= 2) {
-            
+
             // 4. 调用你现有的 set 函数插入红黑树
             int ret = kvs_rbtree_set(&global_rbtree, key, value);
-            
+            // printf("ret: %d\n", ret);
             if (ret == 0) {
+                // printf("count: %d\n", count);
                 count++;
             } else if (ret == 1) {
                 // 如果快照里有重复的 key（理论上 RSAVE 不会产生这种情况）
@@ -440,15 +470,15 @@ void load_kv_data() {
 
 #endif
 
-void load_and_replay_commands(){
-     FILE* file = fopen(LOG_FILE, "r");
-      if (file == NULL) {
+void load_and_replay_commands() {
+    FILE* file = fopen(LOG_FILE, "r");
+    if (file == NULL) {
         printf("[Loader] 日志文件 '%s' 不存在，作为新服务启动。\n", LOG_FILE);
         return;
     }
     printf("[Loader] 发现历史日志，开始从 '%s' 加载并重放指令...\n", LOG_FILE);
 
-     // 准备一个临时的行缓冲区和一个响应区
+    // 准备一个临时的行缓冲区和一个响应区
     // char *line_buffer = (char *)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
     char line_buffer[MAX_MSG_BUFFER_LENGTH];
     char replay_response[MAX_MSG_BUFFER_LENGTH];
@@ -475,7 +505,6 @@ void load_and_replay_commands(){
     printf("[Loader] 所有历史指令已重放完毕，服务状态已恢复。\n");
 }
 
-
 int init_kvengine(void) {
 
 #if ENABLE_ARRAY
@@ -492,8 +521,8 @@ int init_kvengine(void) {
     memset(&global_hash, 0, sizeof(kvs_hash_t));
     kvs_hash_create(&global_hash);
 #endif
-    
-    msg_buffer.msgs = (char *)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
+
+    msg_buffer.msgs = (char*)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
     msg_buffer.mLength = 0;
     return 0;
 }

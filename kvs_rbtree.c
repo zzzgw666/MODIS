@@ -494,7 +494,7 @@ int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value){
     rbtree_node* node = rbtree_search(inst, key);
 
     if (node != inst->nil) {
-        // 如果返回的是哨兵节点，说明没有找到
+        // printf("!!!!\n");
         return 1; // 1 表示存在 
     }
 
