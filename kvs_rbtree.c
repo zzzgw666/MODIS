@@ -509,7 +509,8 @@ int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value){
 	if(!node->value) return -2;
 
     memset(node->value, 0, strlen(value) + 1);
-    strcpy(node->value, value);
+    memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
+    // strcpy(node->value, value);
 
     rbtree_insert(inst, node);
 	return 0;
@@ -556,7 +557,7 @@ int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value){
 
     node->value = kvs_malloc(strlen(value) + 1);
 	memset(node->value, 0, strlen(value) + 1);
-	strcpy(node->value, value);
+	memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
 	 
 	// kvs_free(node->value);
 	// node->value = value;

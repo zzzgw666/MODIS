@@ -6,10 +6,11 @@
 #include<string.h>
 #include <stdlib.h>
 #include"Mem_pool.h"
-
-
+#include <stdint.h>    // 必须！定义了 uint32_t
+#include <arpa/inet.h>  // 必须！提供 htonl/ntohl
 #define ENABLE_MEM_POOL 1
-
+#define ENABLE_LONG_MESSAGE 1
+#define MAX_MESSAGE_SIZE 10000000
 
 #define NETWORK_REACTOR     0
 #define NETWORK_PROACTOR    1
@@ -18,7 +19,7 @@
 
 #define NETWORK_SELECT NETWORK_REACTOR
 
-typedef int (*msg_handler)(char *msg, int length, char *response);
+typedef int (*msg_handler)(char *msg, int length, char **response);
 
 extern int reactor_start(unsigned short port, msg_handler handler);
 extern int proactor_start(unsigned short port, msg_handler handler);
@@ -155,8 +156,7 @@ int kvs_hash_create(hashtable_t* hash);
 
 
 // #define MAX_MSG_BUFFER_LENGTH 1000000
-#define MAX_MSG_BUFFER_LENGTH 1024
-
+#define MAX_MSG_BUFFER_LENGTH 102400
 
 
 #define LOG_FILE "server_commands.txt"
@@ -190,11 +190,22 @@ void load_kv_data();
 
 #endif
 
+
 void flush_buffer_to_file(msg_buffer_t *msg_buffer);
-int kvs_protocol_incremental_persistence(char* msg, int length, char* response);
+int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
 void load_and_replay_commands();
 
 void *kvs_malloc(size_t size);
 void kvs_free(void *ptr);
+
+
+
+#if ENABLE_LONG_MESSAGE
+
+
+#endif
+
+
+
 
 #endif

@@ -26,7 +26,7 @@ FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
 SRCS = kvstore.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c
 
 # 测试程序的源文件列表
-TESTCASE_SRCS = Testcase.c
+TESTCASE_SRCS = client.c
 
 # 最终生成的目标文件名
 TARGET = kvstore
@@ -35,7 +35,7 @@ TARGET = kvstore
 SUBDIR = ./NtyCo/
 
 # 测试程序的目标文件名
-TESTCASE = Testcase
+TESTCASE = client
 
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
@@ -83,4 +83,4 @@ $(TESTCASE): $(TESTCASE_SRCS)
 # 删除所有生成的文件，让项目目录恢复干净
 # rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt full_persistence.txt
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt server.log

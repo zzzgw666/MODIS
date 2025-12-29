@@ -146,8 +146,7 @@ int kvs_hash_set(hashtable_t *hash, char *key, char *value) {
 
 	int idx = _hash(key, MAX_TABLE_SIZE);
 
-
-	hashnode_t *node = hash->nodes[idx];
+    hashnode_t *node = hash->nodes[idx];
 #if 1
 	while (node != NULL) {
 		if (strcmp(node->key, key) == 0) { // exist

@@ -1,5 +1,3 @@
-
-
 #include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
@@ -21,21 +19,41 @@
 
 #if ENABLE_KVSTORE
 
-typedef int (*msg_handler)(char* msg, int length, char* response);
+typedef int (*msg_handler)(char* msg, int length, char** response);
 
 static msg_handler kvs_handler;
 
 int kvs_request(struct conn* c) {
+    // fflush(stdout);
 
-    // printf("KV recv: %d: %s\n", c->rlength, c->rbuffer);
+    // printf("\n\n****************************************************\n");
+    // printf("[DEBUG] 业务层收包验证开始！ FD: %d\n", c->fd);
+    // if (c->rbuffer == NULL || c->rlength <= 0) {
+    //     printf("  ❌ 错误：接收缓冲区为空\n");
+    //     return -1;
+    // }
 
-    c->wlength = kvs_handler(c->rbuffer, c->rlength, c->wbuffer);
+    // // printf("\n[内容]:\n%.*s\n", 100, c->rbuffer + 4);
+
+    // printf("****************************************************\n\n");
+    
+    // fflush(stdout);
+
+    // c->wlength = c->rlength;
+    // c->wbuffer = (char *)kvs_malloc(c->wlength + 5);
+    // memcpy(c->wbuffer, c->rbuffer, c->rlength + 4);
+
+
+    c->wlength = kvs_handler(c->rbuffer, c->rlength, &c->wbuffer);
+    return 0;
 }
+
 
 int kvs_response(struct conn* c) {}
 
 #endif
-
+static void clean_conn_list_recv(int fd);
+static void clean_conn_list_send(int fd);
 int accept_cb(int fd);
 int recv_cb(int fd);
 int send_cb(int fd);
@@ -64,6 +82,7 @@ int set_event(int fd, int event, int flag) {
     }
 }
 
+
 int event_register(int fd, int event) {
 
     if (fd < 0)
@@ -73,12 +92,20 @@ int event_register(int fd, int event) {
     conn_list[fd].r_action.recv_callback = recv_cb;
     conn_list[fd].send_callback = send_cb;
 
+
+#if ENABLE_LONG_MESSAGE
+
+    clean_conn_list_recv(fd);
+    clean_conn_list_send(fd);
+
+#else
     memset(conn_list[fd].rbuffer, 0, BUFFER_LENGTH);
+    // conn_list[fd].recv_state = STATE_RECV_HEADER;
     conn_list[fd].rlength = 0;
 
     memset(conn_list[fd].wbuffer, 0, BUFFER_LENGTH);
     conn_list[fd].wlength = 0;
-
+#endif
     set_event(fd, event, 1);
 }
 
@@ -110,6 +137,193 @@ int accept_cb(int fd) {
 
     return 0;
 }
+
+
+#if ENABLE_LONG_MESSAGE
+
+static void clean_conn_list_recv(int fd) {
+    if (conn_list[fd].rbuffer != NULL) {
+        kvs_free(conn_list[fd].rbuffer);
+        conn_list[fd].rbuffer = NULL;
+    }
+    memset(conn_list[fd].header_buf, 0, 4);
+    conn_list[fd].total_len = 0;
+    conn_list[fd].header_received_length = 0;
+    conn_list[fd].recv_state = STATE_RECV_HEADER;
+    conn_list[fd].rlength = 0;
+}
+
+
+static void clean_conn_list_send(int fd) {
+    if (conn_list[fd].wbuffer != NULL) {
+        kvs_free(conn_list[fd].wbuffer);
+        conn_list[fd].wbuffer = NULL;
+    }
+
+    conn_list[fd].wlength = 0;
+    conn_list[fd].send_length = 0;
+}
+
+// 建议把这个通用的清理函数写成这样：
+static void clean_conn_list(int fd) {
+    // 1. 清理接收相关的内存和状态
+    clean_conn_list_recv(fd);
+    
+    // 2. 清理发送相关的内存和状态（这一步最容易被漏掉！）
+    clean_conn_list_send(fd);
+}
+
+int recv_cb(int fd) {
+
+    struct conn* c = &conn_list[fd];
+    int count;
+
+    // ========== 阶段1：接收4字节长度头 ==========
+    if (c->recv_state == STATE_RECV_HEADER) {
+        // 使用临时缓冲区接收长度头（不能直接写入 int 变量）
+        //某些嵌入式 CPU 架构（如老款 ARM）要求 4 字节的 int 必须存储在起始地址能被 4 整除的内存位置。
+        // char 数组没有这个限制，它可以在任何地方起始。
+        int need = 4 - c->header_received_length;
+
+        count = recv(fd, c->header_buf + c->header_received_length, need, 0);
+
+        if (count == 0) {
+            // 客户端断开连接
+            printf("client disconnect: %d\n", fd);
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return 0;
+        } else if (count < 0) {
+            // 处理非阻塞 I/O 的临时错误
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0; // 稍后重试
+            }
+            // 其他错误
+            printf("recv error: count=%d, errno=%d, %s\n", count, errno, strerror(errno));
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return -1;
+        }
+
+        c->header_received_length += count;
+
+        // 检查是否已收够4字节长度头
+        if (c->header_received_length < 4) {
+            // 还没收够，继续等待（LT模式会继续触发 EPOLLIN）
+            return count;
+        }
+
+        //  已经收到完整的4字节长度头，解析长度
+        uint32_t msg_len;
+        // 这是因为在 C 语言的底层逻辑中：内存里只有 0 和 1，类型只是我们解读内存的方式。
+        // memcpy 的含义是：“不管这些字节是什么东西，直接把这 4 个字节的 0 和 1 从 A 处原样搬到 B 处。
+        memcpy(&msg_len, c->header_buf, 4);
+        //为屏蔽客户端服务端大小端的差异统一制定的协议，多字节的存储类型统一在发送前转化为小端，接收数据后转化为大端
+        msg_len = ntohl(msg_len); // 网络字节序转主机字节序
+
+        // 验证长度头（防止恶意或错误数据）
+        if (msg_len <= 0 || msg_len > MAX_MESSAGE_SIZE) {
+            printf("Invalid length header: %u (max: %d)\n", msg_len, MAX_MESSAGE_SIZE);
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return -1;
+        }
+
+        // 保存长度并立即分配缓冲区（只分配数据部分，不包含长度头）
+        c->total_len = (int)msg_len;
+        c->rbuffer = (char*)kvs_malloc(c->total_len + 5);
+
+        if (c->rbuffer == NULL) {
+            printf("Failed to allocate buffer: %d bytes\n", c->total_len);
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return -1;
+        }
+        memcpy(c->rbuffer, c->header_buf, 4);
+        // 切换到接收数据状态
+        c->recv_state = STATE_RECV_BODY;
+        c->rlength = 0; // 重置已接收数据长度
+
+        // 继续接收数据（如果当前 recv 调用已经包含了部分数据，会在下面的分支处理）
+        // 但通常第一次 recv 只包含长度头，所以这里直接返回
+        return count;
+    }
+
+    // ========== 阶段2：接收数据部分 ==========
+    else if (c->recv_state == STATE_RECV_BODY) {
+        // 计算还需要接收多少字节
+        int need = c->total_len - c->rlength;
+
+        count = recv(fd, c->rbuffer + 4 + c->rlength, need, 0);
+
+        if (count == 0) {
+            // 客户端断开连接
+            printf("client disconnect: %d\n", fd);
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return 0;
+        } else if (count < 0) {
+            // 处理非阻塞 I/O 的临时错误
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                return 0; // 稍后重试
+            }
+            // 其他错误
+            printf("recv error: count=%d, errno=%d, %s\n", count, errno, strerror(errno));
+            clean_conn_list_recv(fd);
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return -1;
+        }
+
+        c->rlength += count;
+
+        // 检查是否收完整
+        if (c->rlength >= c->total_len) {
+            //  收完了！处理消息
+            c->rlength = c->total_len; // 确保长度正确
+
+#if 0 // echo
+            conn_list[fd].wlength = conn_list[fd].rlength;
+            memcpy(conn_list[fd].wbuffer, conn_list[fd].rbuffer, conn_list[fd].wlength);
+            printf("[%d]RECV: %s\n", conn_list[fd].rlength, conn_list[fd].rbuffer);
+
+#elif ENABLE_HTTP
+            http_request(&conn_list[fd]);
+
+#elif ENABLE_WEBSOCKET
+            ws_request(&conn_list[fd]);
+
+#elif ENABLE_KVSTORE
+            kvs_request(&conn_list[fd]);
+#endif
+
+            // 清理接收状态，准备接收下一条消息
+            clean_conn_list_recv(fd);
+
+            // 切换到发送状态
+            set_event(fd, EPOLLOUT, 0);
+
+            return count;
+        } else {
+            // 还没收够，继续等待（LT模式会继续触发 EPOLLIN）
+            // printf("recv not over %d\n\n\n\n\n\n", c->rlength);
+            return count;
+        }
+    } else {
+        // 无效的状态
+        printf("Invalid recv_state: %d\n", c->recv_state);
+        clean_conn_list_recv(fd);
+        return -1;
+    }
+}
+
+#else
+
 
 int recv_cb(int fd) {
 
@@ -160,6 +374,11 @@ int recv_cb(int fd) {
     return count;
 }
 
+#endif
+
+
+
+
 int send_cb(int fd) {
 
 #if ENABLE_HTTP
@@ -196,9 +415,33 @@ int send_cb(int fd) {
 #else
 
     if (conn_list[fd].wlength != 0) {
-        count = send(fd, conn_list[fd].wbuffer, conn_list[fd].wlength, 0);
+        int need = conn_list[fd].wlength - conn_list[fd].send_length;
+        count = send(fd, conn_list[fd].wbuffer + conn_list[fd].send_length, need, 0);
+        // ✅ 必须处理发送错误或连接断开
+        if (count <= 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return 0;
+
+            // 真正出错了或者对方断开了
+            printf("send error or client closed: %d\n", fd);
+            clean_conn_list_send(fd); // ❗ 及时清理 wbuffer，防止泄漏
+            close(fd);
+            epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+            return -1;
+        }
+
+        conn_list[fd].send_length += count;
     }
 
+    if (conn_list[fd].send_length < conn_list[fd].wlength) {
+        printf("send not over !!!!!! \n  send: %d (%d)\n", conn_list[fd].send_length, conn_list[fd].wlength);
+        fflush(stdout);
+        return 0;
+    }
+
+    printf("send over!!! last send count %d\n", count);
+    fflush(stdout);
+    clean_conn_list_send(fd);
     set_event(fd, EPOLLIN, 0);
 
 #endif
