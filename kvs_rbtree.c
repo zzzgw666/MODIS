@@ -487,40 +487,72 @@ void kvs_rbtree_destory(kvs_rbtree_t *inst){
 	kvs_free(inst->nil);
 }
 
-int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value){
 
-	if(inst == NULL || key == NULL || value == NULL) return -1;
+
+int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length) {
+    if (inst == NULL || key == NULL || value == NULL) return -1;
 
     rbtree_node* node = rbtree_search(inst, key);
-
     if (node != inst->nil) {
-        // printf("!!!!\n");
-        return 1; // 1 表示存在 
+        return 1; // 已存在
     }
 
     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
 
+    // 1. 存储 Key
     node->key = kvs_malloc(strlen(key) + 1);
-	if(!node->key) return -2;
-    memset(node->key, 0, strlen(key) + 1);
     strcpy(node->key, key);
 
-    node->value = kvs_malloc(strlen(value) + 1);
-	if(!node->value) return -2;
+    // 2. 存储 Value：申请空间 = 4字节头 + 实际内容长度
+    node->value = kvs_malloc(value_length + 4);
+    if (!node->value) return -2;
 
-    memset(node->value, 0, strlen(value) + 1);
-    memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
-    // strcpy(node->value, value);
+    // 3. 将长度转为大端序存入前4字节
+    uint32_t net_len = htonl((uint32_t)value_length);
+    memcpy(node->value, &net_len, 4);
+
+    // 4. 将实际内容拷贝到 4 字节之后的位置
+    memcpy((char*)node->value + 4, value, value_length);
 
     rbtree_insert(inst, node);
-	return 0;
+    return 0;
 }
+
+
+// int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length){
+
+// 	if(inst == NULL || key == NULL || value == NULL) return -1;
+
+//     rbtree_node* node = rbtree_search(inst, key);
+
+//     if (node != inst->nil) {
+//         // printf("!!!!\n");
+//         return 1; // 1 表示存在 
+//     }
+
+//     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
+
+//     node->key = kvs_malloc(strlen(key) + 1);
+// 	if(!node->key) return -2;
+//     memset(node->key, 0, strlen(key) + 1);
+//     strcpy(node->key, key);
+
+//     node->value = kvs_malloc(strlen(value) + 1);
+// 	if(!node->value) return -2;
+
+//     memset(node->value, 0, strlen(value) + 1);
+//     memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
+//     // strcpy(node->value, value);
+
+//     rbtree_insert(inst, node);
+// 	return 0;
+// }
 
 char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key){
     if (!inst || !key)
         return NULL;
     rbtree_node* node = rbtree_search(inst, key);
-    return node->value;
+    return node->value + 4;
 }
 
 int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
@@ -542,27 +574,36 @@ int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
 }
 
 
-int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value){
+
+int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value, int value_length) {
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
 	
 	rbtree_node *node = rbtree_search(inst, key);
 
     if (node == inst->nil) {
-        // 如果返回的是哨兵节点，说明没有找到
+        // 如果没有找到对应的 key
         return 1; 
     }
 
+    // 1. 释放原有的 Value 内存（原本存的也是带头的格式，直接释放即可）
     kvs_free(node->value);
 
-    node->value = kvs_malloc(strlen(value) + 1);
-	memset(node->value, 0, strlen(value) + 1);
-	memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
-	 
-	// kvs_free(node->value);
-	// node->value = value;
+    // 2. 重新申请空间：4字节头 + 实际内容长度
+    node->value = kvs_malloc(value_length + 4);
+    if (node->value == NULL) return -2;
+
+    // 3. 将长度转为大端序存入前4字节
+    uint32_t net_len = htonl((uint32_t)value_length);
+    memcpy(node->value, &net_len, 4);
+
+    // 4. 将实际内容拷贝到 4 字节偏移之后的位置
+    // 不再使用 strlen，确保二进制安全
+    memcpy((char*)node->value + 4, value, value_length);
+
     return 0;
 }
+
 
 int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key){
     if (!inst || !key)
@@ -579,51 +620,65 @@ int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key){
 
 #if KVS_FULL_PERSISTENCE
 
+
 int kvs_rbtree_load_in_file(rbtree* T) {
-
-
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "w");
+    // "ab" 代表二进制追加模式。如果文件不存在则创建，存在则在末尾追加。
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "ab");
     if (file == NULL) {
         perror("无法打开或创建全量持久化文件");
         return -1;
     }
 
     kvs_collection_t collection;
-
     memset(&collection, 0, sizeof(kvs_collection_t));
 
+    // 遍历红黑树，将节点先存入临时链表
     rbtree_traversal(T, T->root, &collection);
 
-    // LOG_FILE_FULL_PERSISTENCE
-    // 1. 以 "w" (写入) 模式打开文件。
-    //    "w" 模式会自动处理：如果文件存在，则清空内容；如果文件不存在，则创建。
+    printf("[Snapshot] 开始将数据以二进制紧凑格式写入到 %s ...\n", LOG_FILE_FULL_PERSISTENCE);
 
-    printf("[Snapshot] 开始将数据写入到 %s ...\n", LOG_FILE_FULL_PERSISTENCE);
-
-    // 2. 遍历链表
     kvs_pair_t* current = collection.table;
     int count = 0;
     while (current != NULL) {
-        // 3. 将每个键值对格式化后写入文件
-        //    格式为: "key value\n"
-        //    我们使用 fprintf 来进行格式化写入。
-        fprintf(file, "%s %s\n", current->key, current->value);
+        // 1. 获取纯 Value 的长度
+        // 注意：根据之前的设计，current->value 的前4字节是网络序的长度
+        uint32_t net_pure_v_len;
+        memcpy(&net_pure_v_len, current->value, 4);
+        uint32_t pure_v_len = ntohl(net_pure_v_len);
 
+        // 2. 获取 Key 的长度
+        uint32_t k_len = (uint32_t)strlen(current->key);
+
+        // 3. 计算这一条的总 Body 长度 = Key长 + 1(空格) + 纯Value长
+        uint32_t total_body_len = k_len + 1 + pure_v_len;
+        uint32_t net_total_len = htonl(total_body_len);
+
+        // 4. 写入 4 字节总长度头
+        fwrite(&net_total_len, sizeof(uint32_t), 1, file);
+
+        // 5. 写入 Key 内容
+        fwrite(current->key, 1, k_len, file);
+
+        // 6. 写入分隔空格
+        char space = ' ';
+        fwrite(&space, 1, 1, file);
+
+        // 7. 写入纯 Value 内容 (跳过 current->value 里的前4字节长度)
+        fwrite((char*)current->value + 4, 1, pure_v_len, file);
+
+        // 清理链表节点
         kvs_pair_t* current_tmp = current;
-
         current = current->next;
-        // kvs_free(current_tmp->key);
-        // kvs_free(current_tmp->value);
+        // 注意：由于 current->key 和 value 指向的是树节点，这里只释放容器节点
         kvs_free(current_tmp);
 
         count++;
     }
 
-    // 4. 关闭文件，确保所有内容都已刷入磁盘
     fclose(file);
-
-    printf("[Snapshot] 全量持久化完成，共写入 %d 条记录到 %s。\n", count, LOG_FILE_FULL_PERSISTENCE);
+    printf("[Snapshot] 全量持久化完成，共追加写入 %d 条记录到 %s。\n", count, LOG_FILE_FULL_PERSISTENCE);
     return 0;
 }
+
 
 #endif

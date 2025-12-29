@@ -10,6 +10,8 @@
 /* ================== 配置常量 ================== */
 #define SERVER_IP           "192.168.150.147"
 #define SERVER_PORT         2000
+#define MAX_PORTS           20       // 服务端开启的最大端口范围
+
 #define MAX_CMD_INPUT       1024
 
 /* 模式 0 (压测) 相关配置 */
@@ -55,7 +57,6 @@ char* receive_dynamic_packet(int sockfd, uint32_t *out_len) {
     uint32_t net_len = 0;
     uint32_t h_received = 0;
     
-    // 1. 接收 4 字节头
     while (h_received < 4) {
         int n = recv(sockfd, (char*)&net_len + h_received, 4 - h_received, 0);
         if (n <= 0) return NULL;
@@ -65,11 +66,9 @@ char* receive_dynamic_packet(int sockfd, uint32_t *out_len) {
     uint32_t body_len = ntohl(net_len);
     *out_len = body_len;
 
-    // 2. 根据包头声明长度 malloc
     char *buffer = (char *)malloc(body_len + 1);
     if (!buffer) return NULL;
 
-    // 3. 循环接收直到收齐
     uint32_t b_received = 0;
     while (b_received < body_len) {
         int n = recv(sockfd, buffer + b_received, body_len - b_received, 0);
@@ -129,7 +128,6 @@ void do_interactive(int sockfd, int file_mode) {
         char *p = strtok(temp, " ");
         while(p && count < 3) { tokens[count++] = p; p = strtok(NULL, " "); }
 
-        // --- 发送逻辑 ---
         if (file_mode && count == 3 && (strcmp(tokens[0], "RSET")==0 || strcmp(tokens[0], "RMOD")==0)) {
             FILE *f = fopen(tokens[2], "rb");
             if (!f) { printf("❌ 找不到文件: %s\n", tokens[2]); free(temp); continue; }
@@ -160,22 +158,18 @@ void do_interactive(int sockfd, int file_mode) {
         }
         free(temp);
 
-        // --- 接收与展示逻辑 ---
         uint32_t rl;
         char *res = receive_dynamic_packet(sockfd, &rl);
         if (res) {
             if (file_mode && rl > SAVE_THRESHOLD) {
-                // 文件模式：满足阈值则存盘
                 mkdir_p(DOWNLOAD_DIR);
                 FILE *df = fopen(SAVE_FILE_PATH, "wb");
                 if (df) { fwrite(res, 1, rl, df); fclose(df); }
                 printf("✅ 收到大文件(%u 字节)，已保存至 %s\n", rl, SAVE_FILE_PATH);
             } else if (!file_mode && rl > PREVIEW_LIMIT) {
-                // 简单模式：长文本仅预览前 N 字符
                 printf("Server (预览前%d字) >> %.*s\n", PREVIEW_LIMIT, PREVIEW_LIMIT, res);
-                printf("... [剩余 %u 字节已省略，简单模式不存文件] ...\n", rl - PREVIEW_LIMIT);
+                printf("... [剩余 %u 字节已省略] ...\n", rl - PREVIEW_LIMIT);
             } else {
-                // 短文本正常输出
                 printf("Server >> %s\n", res);
             }
             free(res);
@@ -184,15 +178,49 @@ void do_interactive(int sockfd, int file_mode) {
 }
 
 int main() {
-    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
-    struct sockaddr_in addr = {AF_INET, htons(SERVER_PORT), {inet_addr(SERVER_IP)}};
-    if (connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) != 0) {
-        perror("连接服务器失败"); return -1;
+    int sockfd = -1;
+    int connected = 0;
+    struct sockaddr_in addr;
+
+    printf("[System] 正在尝试连接服务器端口范围 %d ~ %d...\n", SERVER_PORT, SERVER_PORT + MAX_PORTS - 1);
+
+    // ✅ 核心改动：端口轮询逻辑
+    for (int i = 0; i < MAX_PORTS; i++) {
+        int current_port = SERVER_PORT + i;
+        
+        sockfd = socket(AF_INET, SOCK_STREAM, 0);
+        if (sockfd == -1) {
+            perror("Socket 创建失败");
+            return -1;
+        }
+
+        memset(&addr, 0, sizeof(addr));
+        addr.sin_family = AF_INET;
+        addr.sin_port = htons(current_port);
+        addr.sin_addr.s_addr = inet_addr(SERVER_IP);
+
+        if (connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
+            printf("✅ 成功连接至端口: %d\n", current_port);
+            connected = 1;
+            break;
+        } else {
+            // 连接失败，关闭当前 socket 并尝试下一个端口
+            close(sockfd);
+            sockfd = -1;
+        }
     }
 
-    printf("请选择模式: [0]压测 [1]简单交互 [2]文件Value交互\n选择 >> ");
+    if (!connected) {
+        fprintf(stderr, "❌ 错误: 无法连接至服务器端口范围内的任何端口。\n");
+        return -1;
+    }
+
+    printf("\n请选择模式: [0]压测 [1]简单交互 [2]文件Value交互\n选择 >> ");
     int m; 
-    if(scanf("%d", &m) != 1) return 0;
+    if(scanf("%d", &m) != 1) {
+        close(sockfd);
+        return 0;
+    }
     getchar(); // 吞掉缓冲区回车
 
     if (m == 0) do_stress_test(sockfd);

@@ -434,12 +434,12 @@ int send_cb(int fd) {
     }
 
     if (conn_list[fd].send_length < conn_list[fd].wlength) {
-        printf("send not over !!!!!! \n  send: %d (%d)\n", conn_list[fd].send_length, conn_list[fd].wlength);
+        // printf("send not over !!!!!! \n  send: %d (%d)\n", conn_list[fd].send_length, conn_list[fd].wlength);
         fflush(stdout);
         return 0;
     }
 
-    printf("send over!!! last send count %d\n", count);
+    // printf("send over!!! last send count %d\n", count);
     fflush(stdout);
     clean_conn_list_send(fd);
     set_event(fd, EPOLLIN, 0);

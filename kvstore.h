@@ -8,7 +8,7 @@
 #include"Mem_pool.h"
 #include <stdint.h>    // 必须！定义了 uint32_t
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
-#define ENABLE_MEM_POOL 1
+#define ENABLE_MEM_POOL 0
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 
@@ -92,7 +92,7 @@ int kvs_rbtree_create(kvs_rbtree_t *inst);
 
 void kvs_rbtree_destory(kvs_rbtree_t *inst);
 
-int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value);
+int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length);
 
 char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key);
 
@@ -100,7 +100,7 @@ char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key);
 int kvs_rbtree_del(kvs_rbtree_t *inst, char *key);
 
 
-int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value);
+int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value, int value_length);
 
 int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key);
 

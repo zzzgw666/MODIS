@@ -159,7 +159,7 @@ int kvs_split_token(char* msg, int* length, char* tokens[]) {
         tokens[1] = data + first_space_pos + 1;
         // 同样在末尾补 \0 确保 KEY 字符串安全
         data[*length] = '\0';
-         printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
+        //  printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
         (*length) = 0;
         return 2;
     }
@@ -191,13 +191,13 @@ int kvs_split_token(char* msg, int* length, char* tokens[]) {
     }
 
     (*length) = value_len;
-    // 在函数末尾修改打印
-    if (tokens[2] != NULL) {
-        // 如果长度超过 100，只打印前 100 个字符预览
-        printf("cmd: %s\nkey: %s\nvalue_length: %d\nvalue_preview: |%s|\n", tokens[0], tokens[1], *length, tokens[2]);
-    } else {
-        printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
-    }
+    // // 在函数末尾修改打印
+    // if (tokens[2] != NULL) {
+    //     // 如果长度超过 100，只打印前 100 个字符预览
+    //     printf("cmd: %s\nkey: %s\nvalue_length: %d\nvalue_preview: |%s|\n", tokens[0], tokens[1], *length, tokens[2]);
+    // } else {
+    //     printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
+    // }
     return 3;
 }
 
@@ -302,7 +302,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 
 #if ENABLE_RBTREE
         case KVS_CMD_RSET:
-            ret = kvs_rbtree_set(&global_rbtree, key, value);
+            ret = kvs_rbtree_set(&global_rbtree, key, value, value_length);
             if (ret < 0) {
                 length = kvs_build_response(response, "ERROR\r\n", 7);
             } else if (ret == 0) {
@@ -319,7 +319,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
                 length = kvs_build_response(response, "NO EXIST\r\n", 10);
             } else {
                 // 如果是长文章，strlen 也是二进制安全的，因为你之前存入时补了 \0
-                printf("!!! %s %ld\n", result, strlen(result));
+                // printf("!!! %s %ld\n", result, strlen(result));
                 length = kvs_build_response(response, result, strlen(result));
             }
             break;
@@ -333,7 +333,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
             break;
 
         case KVS_CMD_RMOD:
-            ret = kvs_rbtree_mod(&global_rbtree, key, value);
+            ret = kvs_rbtree_mod(&global_rbtree, key, value, value_length);
             if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
             else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
             else length = kvs_build_response(response, "NO EXIST\r\n", 10);
@@ -665,47 +665,79 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
 
 #if KVS_FULL_PERSISTENCE
 
+
 void load_kv_data() {
-    // 1. 打开全量快照文件
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "r");
+    // 1. 以二进制只读模式打开文件
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "rb");
     if (file == NULL) {
         printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
         return;
     }
 
-    printf("[Snapshot-Loader] 正在从 '%s' 加载数据到红黑树...\n", LOG_FILE_FULL_PERSISTENCE);
+    printf("[Snapshot-Loader] 正在从二进制快照 '%s' 恢复数据...\n", LOG_FILE_FULL_PERSISTENCE);
 
-    char line[MAX_VALUE_LEN + MAX_KEY_LEN];
-    char key[MAX_KEY_LEN];     // 假设 key 不超过 255 字节
-    char value[MAX_VALUE_LEN]; // 假设 value 不超过 255 字节
+    uint32_t net_total_len;
     int count = 0;
 
-    // 2. 逐行读取
-    while (fgets(line, sizeof(line), file) != NULL) {
-        // 去掉末尾换行符
-        line[strcspn(line, "\n")] = 0;
+    // 2. 循环读取：先读取 4 字节的“总长度头”
+    while (fread(&net_total_len, sizeof(uint32_t), 1, file) == 1) {
+        
+        // 3. 解析该条记录的总长度 (Key + 空格 + 纯Value)
+        uint32_t total_len = ntohl(net_total_len);
 
-        // 3. 解析 key 和 value
-        // 使用 sscanf 解析以空格分隔的两个字符串
-        // %s 读取到空格为止，%[^\n] 读取剩下的所有内容（包括带空格的 value）
-        if (sscanf(line, "%s %[^\n]", key, value) >= 2) {
+        // 4. 动态分配内存来读取这一整条记录
+        // 多给 1 字节位置存 '\0' 以防万一
+        char *load_buf = (char *)kvs_malloc(total_len + 1);
+        if (load_buf == NULL) {
+            printf("[Snapshot-Loader] 内存分配失败\n");
+            break;
+        }
 
-            // 4. 调用你现有的 set 函数插入红黑树
-            int ret = kvs_rbtree_set(&global_rbtree, key, value);
-            // printf("ret: %d\n", ret);
-            if (ret == 0) {
-                // printf("count: %d\n", count);
-                count++;
-            } else if (ret == 1) {
-                // 如果快照里有重复的 key（理论上 RSAVE 不会产生这种情况）
-                // printf("[Warning] Key '%s' already exists.\n", key);
+        // 5. 读取 total_len 字节的内容
+        if (fread(load_buf, 1, total_len, file) != total_len) {
+            printf("[Snapshot-Loader] 文件损坏，读取中断\n");
+            kvs_free(load_buf);
+            break;
+        }
+        load_buf[total_len] = '\0'; // 逻辑封底
+
+        // 6. 手动拆分 Key 和 Value
+        // 我们约定的格式是 [Key][空格][Value]，所以寻找第一个空格
+        char *space_ptr = NULL;
+        for (uint32_t i = 0; i < total_len; i++) {
+            if (load_buf[i] == ' ') {
+                space_ptr = &load_buf[i];
+                break;
             }
         }
+
+        if (space_ptr != NULL) {
+            // 原地截断，使 load_buf 变成 Key 字符串
+            *space_ptr = '\0';
+            
+            char *key = load_buf;
+            char *pure_value = space_ptr + 1;
+            
+            // 计算纯 Value 的长度 = 总长 - (Key长度 + 1个空格)
+            int key_len = (int)(space_ptr - load_buf);
+            int v_len = (int)(total_len - key_len - 1);
+
+            // 7. 调用 set 函数存入红黑树
+            // 注意：kvs_rbtree_set 内部会执行自己的 malloc 和 memcpy
+            int ret = kvs_rbtree_set(&global_rbtree, key, pure_value, v_len);
+            
+            if (ret == 0 || ret == 1) {
+                count++;
+            }
+        }
+
+        // 8. 释放当前条目的临时缓冲区
+        kvs_free(load_buf);
     }
 
-    // 5. 关闭文件
+    // 9. 关闭文件
     fclose(file);
-    printf("[Snapshot-Loader] 加载完毕，共成功导入 %d 条记录。\n", count);
+    printf("[Snapshot-Loader] 加载完毕，共从二进制快照恢复 %d 条记录。\n", count);
 }
 
 #endif
