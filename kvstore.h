@@ -193,6 +193,7 @@ void load_kv_data();
 
 void flush_buffer_to_file(msg_buffer_t *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
+int kvs_protocol_batch_wrapper(char* msg, int length, char** response);
 void load_and_replay_commands();
 
 void *kvs_malloc(size_t size);

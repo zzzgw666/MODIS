@@ -83,4 +83,4 @@ $(TESTCASE): $(TESTCASE_SRCS)
 # 删除所有生成的文件，让项目目录恢复干净
 # rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt full_persistence.txt
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt server.log
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) server_commands.txt server.log full_persistence.txt

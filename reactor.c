@@ -35,7 +35,7 @@ int kvs_request(struct conn* c) {
 
     // // printf("\n[内容]:\n%.*s\n", 100, c->rbuffer + 4);
 
-    // printf("****************************************************\n\n");
+    // printf("****************************************************\n\n");                  
     
     // fflush(stdout);
 
@@ -45,7 +45,7 @@ int kvs_request(struct conn* c) {
 
 
     c->wlength = kvs_handler(c->rbuffer, c->rlength, &c->wbuffer);
-    return 0;
+    return c->wlength;
 }
 
 
@@ -299,12 +299,13 @@ int recv_cb(int fd) {
             ws_request(&conn_list[fd]);
 
 #elif ENABLE_KVSTORE
-            kvs_request(&conn_list[fd]);
+            int ret = kvs_request(&conn_list[fd]);
 #endif
 
             // 清理接收状态，准备接收下一条消息
             clean_conn_list_recv(fd);
 
+            if(ret > 0)
             // 切换到发送状态
             set_event(fd, EPOLLOUT, 0);
 
@@ -376,11 +377,11 @@ int recv_cb(int fd) {
 
 #endif
 
-
-
-
 int send_cb(int fd) {
-
+    if (conn_list[fd].wbuffer == NULL || conn_list[fd].wlength == 0) {
+        set_event(fd, EPOLLIN, 0); // 无效发送状态，退回接收模式
+        return 0;
+    }
 #if ENABLE_HTTP
 
     http_response(&conn_list[fd]);

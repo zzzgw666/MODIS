@@ -105,7 +105,7 @@ const char* response[] = {
 
 };
 
-#define KVS_MAX_TOKENS 128
+#define KVS_MAX_TOKENS 104857
 /**
  * @param msg: 原始数据指针（前4字节是长度头）
  * @param length: 已经解析出来的消息体长度（不含4字节头）
@@ -622,36 +622,77 @@ void flush_buffer_to_file(msg_buffer_t* msg_buffer) {
 
 //增量式持久化
 
-// 增量式持久化 - 纯二进制流追加
+// // 增量式持久化 - 纯二进制流追加
+// int kvs_protocol_incremental_persistence(char* msg, int length, char** response) {
+//     /* ✅ 修改部分：计算含 4 字节头的总长度，并预先拷贝一份原始数据，
+//        因为 kvs_protocol 内部会原地修改（截断） msg 内容 */
+//     int full_packet_len = length + 4;
+//     char* msg_copy = (char*)kvs_malloc(full_packet_len);
+//     if (!msg_copy) return -1;
+//     memcpy(msg_copy, msg, full_packet_len);
+
+//     // 执行命令（注意：msg 的内容在此调用后会被 split_token 插入 '\0' 破坏掉）
+//     int ret = kvs_protocol(msg, length, response);
+
+//     /* ✅ 修改部分：仅在业务逻辑成功(ret != -1) 且不是 SAVE 命令时才记录日志 */
+//     if (ret == -1) {
+//         kvs_free(msg_copy);
+//         return -1;
+//     }
+
+//     // 过滤 SAVE 命令：SAVE 指令在 msg + 4 的位置
+//     if (strncmp(msg_copy + 4, "SAVE", 4) == 0) {
+//         kvs_free(msg_copy);
+//         return ret;
+//     }
+
+//     /* ✅ 修改部分：检查缓冲区空间，如果塞不下当前的 full_packet_len，则先刷盘 */
+//     if (msg_buffer.mLength + full_packet_len > MAX_MSG_BUFFER_LENGTH) {
+//         flush_buffer_to_file(&msg_buffer);
+//     }
+
+//     /* ✅ 修改部分：一股脑拷贝完整的二进制包（含头），不加任何换行符 \n */
+//     memcpy(msg_buffer.msgs + msg_buffer.mLength, msg_copy, full_packet_len);
+//     msg_buffer.mLength += full_packet_len;
+
+//     kvs_free(msg_copy);
+//     return ret;
+// }
+
+
+// 增量式持久化 - 处理被拆解出来的每一条子命令
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response) {
-    /* ✅ 修改部分：计算含 4 字节头的总长度，并预先拷贝一份原始数据，
-       因为 kvs_protocol 内部会原地修改（截断） msg 内容 */
+    // 计算包含子头部的总长度
     int full_packet_len = length + 4;
-    char* msg_copy = (char*)kvs_malloc(full_packet_len);
+
+    /* ✅ 修改部分：必须先拷贝原始数据。
+       因为 kvs_protocol 会调用 split_token，后者会在 msg 指向的内存里写 '\0'。
+       如果不拷贝，大包中下一条命令的长度头会被破坏。 */
+    char* msg_copy = (char*)kvs_malloc(full_packet_len + 1); 
     if (!msg_copy) return -1;
     memcpy(msg_copy, msg, full_packet_len);
+    msg_copy[full_packet_len] = '\0'; // 强制封底，双重保险
 
-    // 执行命令（注意：msg 的内容在此调用后会被 split_token 插入 '\0' 破坏掉）
-    int ret = kvs_protocol(msg, length, response);
+    /* ✅ 修改部分：使用副本 msg_copy 执行业务逻辑，保护原始 msg 缓冲区 */
+    int ret = kvs_protocol(msg_copy, length, response);
 
-    /* ✅ 修改部分：仅在业务逻辑成功(ret != -1) 且不是 SAVE 命令时才记录日志 */
+    // 仅在业务逻辑成功且不是 SAVE 时记录日志
     if (ret == -1) {
         kvs_free(msg_copy);
         return -1;
     }
 
-    // 过滤 SAVE 命令：SAVE 指令在 msg + 4 的位置
     if (strncmp(msg_copy + 4, "SAVE", 4) == 0) {
         kvs_free(msg_copy);
         return ret;
     }
 
-    /* ✅ 修改部分：检查缓冲区空间，如果塞不下当前的 full_packet_len，则先刷盘 */
+    // AOF 缓冲区管理
     if (msg_buffer.mLength + full_packet_len > MAX_MSG_BUFFER_LENGTH) {
         flush_buffer_to_file(&msg_buffer);
     }
 
-    /* ✅ 修改部分：一股脑拷贝完整的二进制包（含头），不加任何换行符 \n */
+    // 存入 AOF 日志 (紧凑存储，不带 '\0')
     memcpy(msg_buffer.msgs + msg_buffer.mLength, msg_copy, full_packet_len);
     msg_buffer.mLength += full_packet_len;
 
@@ -660,7 +701,94 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
 }
 
 
+/* ✅ 最终修正：使用堆内存管理响应指针栈，支持超大规模批量处理 */
+int kvs_protocol_batch_wrapper(char* msg, int length, char** response) {
+    if (msg == NULL || length < 4)
+        return -1;
 
+    // 1. 获取整个大包的总长度 L
+    uint32_t L_net;
+    memcpy(&L_net, msg, 4);
+    uint32_t L = ntohl(L_net);
+
+    char* current_ptr = msg + 4; 
+    uint32_t processed = 0;
+    int last_ret = 0;
+
+    /* ✅ 修改点 1：将指针栈改为堆分配 */
+    // 申请一个能存放 KVS_MAX_TOKENS 个 char* 的数组
+    char** responses_stack = (char**)kvs_malloc(sizeof(char*) * KVS_MAX_TOKENS);
+    if (responses_stack == NULL) return -1;
+    memset(responses_stack, 0, sizeof(char*) * KVS_MAX_TOKENS);
+
+    int responses_count = 0;
+    uint32_t total_responses_payload_size = 0; 
+
+    // 2. 循环拆解并执行命令
+    while (processed < L && responses_count < KVS_MAX_TOKENS) {
+        uint32_t sub_len_net;
+        memcpy(&sub_len_net, current_ptr, 4);
+        uint32_t sub_len = ntohl(sub_len_net);
+        
+        // printf("[Debug] 收到请求子包: 长度=%u\n", sub_len);
+
+        last_ret = kvs_protocol_incremental_persistence(current_ptr, (int)sub_len, &responses_stack[responses_count]);
+
+        if (responses_stack[responses_count] != NULL) {
+            uint32_t sub_res_len_net;
+            memcpy(&sub_res_len_net, responses_stack[responses_count], 4);
+            uint32_t sub_res_len = ntohl(sub_res_len_net);
+            
+            // 累计子包物理全长：4字节头 + 内容 + 1字节 '\0'
+            total_responses_payload_size += (sub_res_len + 4 + 1);
+            responses_count++;
+        }
+
+        uint32_t step = 4 + sub_len + 1;
+        current_ptr += step;
+        processed += step;
+    }
+
+    /* ✅ 修改点 2：合并逻辑 */
+    int final_wlength = 0;
+    if (responses_count > 0) {
+        *response = (char*)kvs_malloc(total_responses_payload_size + 4);
+        if (*response != NULL) {
+            // 写入总长度头
+            uint32_t net_total_payload_L = htonl(total_responses_payload_size);
+            memcpy(*response, &net_total_payload_L, 4);
+
+            char* dest_ptr = *response + 4; 
+            for (int i = 0; i < responses_count; i++) {
+                char* sub_res_ptr = responses_stack[i];
+                
+                uint32_t sub_res_body_len_net;
+                memcpy(&sub_res_body_len_net, sub_res_ptr, 4);
+                uint32_t sub_res_full_size = ntohl(sub_res_body_len_net) + 4 + 1;
+
+                memcpy(dest_ptr, sub_res_ptr, sub_res_full_size);
+                dest_ptr += sub_res_full_size;
+
+                // 拷贝完立刻释放子回复内存块
+                kvs_free(sub_res_ptr);
+                responses_stack[i] = NULL;
+            }
+            final_wlength = (int)(total_responses_payload_size + 4);
+        }
+    }
+
+    /* ✅ 修改点 3：释放堆上的指针栈内存 */
+    // 即使发生错误，也要确保释放这个临时数组
+    if (responses_stack != NULL) {
+        // 如果是因为出错提前退出，需要清理没来得及合并的子包
+        for (int i = 0; i < responses_count; i++) {
+            if (responses_stack[i]) kvs_free(responses_stack[i]);
+        }
+        kvs_free(responses_stack);
+    }
+
+    return final_wlength;
+}
 
 
 #if KVS_FULL_PERSISTENCE
@@ -840,21 +968,21 @@ int main(int argc, char* argv[]) {
 
     init_kvengine();
 
-    load_and_replay_commands();
+    // load_and_replay_commands();
 
     load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     // reactor_start(port, kvs_protocol);
-    reactor_start(port, kvs_protocol_incremental_persistence);
+    reactor_start(port, kvs_protocol_batch_wrapper);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_NTYCO)
-    ntyco_start(port, kvs_protocol_incremental_persistence);
+    ntyco_start(port, kvs_protocol_batch_wrapper);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_PROACTOR)
-    proactor_start(port, kvs_protocol_incremental_persistence);
+    proactor_start(port, kvs_protocol_batch_wrapper);
 #endif
 
     dest_kvengine();

@@ -551,10 +551,17 @@ int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length)
 char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key){
     if (!inst || !key)
         return NULL;
-    rbtree_node* node = rbtree_search(inst, key);
-    return node->value + 4;
-}
 
+    rbtree_node* node = rbtree_search(inst, key);
+
+    /* ✅ 必须加这个判断：如果找到的是哨兵节点，说明 Key 不存在 */
+    if (node == inst->nil) {
+        return NULL; 
+    }
+
+    /* 只有确定节点存在，才能放心地进行指针偏移 */
+    return (char*)node->value + 4;
+}
 int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
     if (!inst || !key)
         return -1;
