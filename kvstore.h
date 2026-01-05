@@ -8,6 +8,12 @@
 #include"Mem_pool.h"
 #include <stdint.h>    // 必须！定义了 uint32_t
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
+
+
+#define REPLICATION_MASTER  1
+#define REPLICATION_SLAVE   0
+
+
 #define ENABLE_MEM_POOL 0
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000

@@ -15,6 +15,23 @@
 
 #define MAX_PORTS 20
 
+/* ================== 修改开始：主从角色配置 ================== */
+#define ROLE_MASTER    1
+#define ROLE_SLAVE     0
+
+// ✅ 编译 Master 时改为 ROLE_MASTER，编译 Slave 时改为 ROLE_SLAVE
+#define REPLICATION_ROLE  ROLE_MASTER 
+
+#define SLAVE_IP    "192.168.150.148" // 从机IP
+#define MASTER_IP   "192.168.150.147" // 主机IP
+#define MASTER_PORT 2000
+
+static int g_slave_fd = -1;  // [主机用] 记录从机
+static int g_master_fd = -1; // [从机用] 记录主机
+/* ================== 修改结束 ================== */
+
+
+
 #define TIME_SUB_MS(tv1, tv2) ((tv1.tv_sec - tv2.tv_sec) * 1000 + (tv1.tv_usec - tv2.tv_usec) / 1000)
 
 #if ENABLE_KVSTORE
@@ -116,23 +133,36 @@ int accept_cb(int fd) {
     socklen_t len = sizeof(clientaddr);
 
     int clientfd = accept(fd, (struct sockaddr*)&clientaddr, &len);
-    // printf("accept finshed: %d\n", clientfd);
+    
     if (clientfd < 0) {
         printf("accept errno: %d --> %s\n", errno, strerror(errno));
         return -1;
     }
 
+    /* ✅ 获取并打印连接者的 IP 和 端口 */
+    char* ip_str = inet_ntoa(clientaddr.sin_addr);
+    unsigned short client_port = ntohs(clientaddr.sin_port);
+    printf("[Reactor] 收到新连接: %s:%d (分配 FD: %d)\n", ip_str, client_port, clientfd);
+
+    /* ================== 修改开始：识别从机身份 ================== */
+#if (REPLICATION_ROLE == ROLE_MASTER)
+    // 这里直接复用上面已经转好的 ip_str
+    if (strcmp(ip_str, SLAVE_IP) == 0) {
+        g_slave_fd = clientfd;
+        printf("[Master] ⚡ 识别到备份从机连入，锁定同步通道 FD: %d\n", g_slave_fd);
+    }
+#endif
+    /* ================== 修改结束 ================== */
+
     event_register(clientfd, EPOLLIN); // | EPOLLET
 
+    // 原有的性能统计逻辑
     if ((clientfd % 1000) == 0) {
-
         struct timeval current;
         gettimeofday(&current, NULL);
-
         int time_used = TIME_SUB_MS(current, begin);
         memcpy(&begin, &current, sizeof(struct timeval));
-
-        printf("accept finshed: %d, time_used: %d\n", clientfd, time_used);
+        printf("accept finished: %d, time_used: %d\n", clientfd, time_used);
     }
 
     return 0;
@@ -301,6 +331,42 @@ int recv_cb(int fd) {
 #elif ENABLE_KVSTORE
             int ret = kvs_request(&conn_list[fd]);
 #endif
+
+            /* ================== 修改开始：主从异步同步逻辑 ================== */
+#if (REPLICATION_ROLE == ROLE_MASTER)
+            // 1. 如果我是主机，且发件人不是从机，则将请求镜像给从机
+            if (fd != g_slave_fd && g_slave_fd != -1) {
+                struct conn* s_conn = &conn_list[g_slave_fd];
+                int full_len = c->total_len + 4;
+
+                // 为从机申请独立的发送缓存 wbuffer
+                char* slave_copy = (char*)kvs_malloc(full_len + 1);
+                if (slave_copy) {
+                    memcpy(slave_copy, c->rbuffer, full_len);
+                    slave_copy[full_len] = '\0';
+
+                    // 挂载到从机的 wbuffer
+                    if (s_conn->wbuffer)
+                        kvs_free(s_conn->wbuffer);
+
+                    s_conn->wbuffer = slave_copy;
+                    s_conn->wlength = full_len;
+                    s_conn->send_length = 0;
+
+                    // 注册从机的写事件，由 Reactor 的 send_cb 异步发走
+                    set_event(g_slave_fd, EPOLLOUT, 0);
+                }
+            }
+#endif
+
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+            // 2. 如果我是从机，收到主机的指令后，静默处理（不回话）
+            if (fd == g_master_fd) {
+                clean_conn_list_send(fd); // 销毁 kvs_request 产生的回复内存
+                ret = 0;                  // 设为0，防止下面触发回信给主机
+            }
+#endif
+            /* ================== 修改结束 ================== */
 
             // 清理接收状态，准备接收下一条消息
             clean_conn_list_recv(fd);
@@ -491,6 +557,26 @@ int reactor_start(unsigned short port, msg_handler handler) {
     }
 
     gettimeofday(&begin, NULL);
+
+    /* ================== 修改开始：从机连接主机逻辑 ================== */
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+    int m_fd = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in m_addr;
+    memset(&m_addr, 0, sizeof(m_addr));
+    m_addr.sin_family = AF_INET;
+    m_addr.sin_port = htons(MASTER_PORT);
+    m_addr.sin_addr.s_addr = inet_addr(MASTER_IP);
+
+    if (connect(m_fd, (struct sockaddr*)&m_addr, sizeof(m_addr)) == 0) {
+        printf("[Slave] 已建立主从连接，开始同步。FD: %d\n", m_fd);
+        g_master_fd = m_fd;
+        event_register(m_fd, EPOLLIN); // 加入 Reactor 监听
+    } else {
+        printf("[Slave] 无法连接主机，将独立运行。\n");
+        close(m_fd);
+    }
+#endif
+    /* ================== 修改结束 ================== */
 
     while (1) { // mainloop
 
