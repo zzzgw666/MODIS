@@ -16,21 +16,19 @@
 #define MAX_PORTS 20
 
 /* ================== 修改开始：主从角色配置 ================== */
-#define ROLE_MASTER    1
-#define ROLE_SLAVE     0
+#define ROLE_MASTER 1
+#define ROLE_SLAVE 0
 
 // ✅ 编译 Master 时改为 ROLE_MASTER，编译 Slave 时改为 ROLE_SLAVE
-#define REPLICATION_ROLE  ROLE_MASTER 
+#define REPLICATION_ROLE ROLE_MASTER
 
-#define SLAVE_IP    "192.168.150.148" // 从机IP
-#define MASTER_IP   "192.168.150.147" // 主机IP
+#define SLAVE_IP "192.168.150.148"  // 从机IP
+#define MASTER_IP "192.168.150.147" // 主机IP
 #define MASTER_PORT 2000
 
 static int g_slave_fd = -1;  // [主机用] 记录从机
 static int g_master_fd = -1; // [从机用] 记录主机
 /* ================== 修改结束 ================== */
-
-
 
 #define TIME_SUB_MS(tv1, tv2) ((tv1.tv_sec - tv2.tv_sec) * 1000 + (tv1.tv_usec - tv2.tv_usec) / 1000)
 
@@ -52,19 +50,17 @@ int kvs_request(struct conn* c) {
 
     // // printf("\n[内容]:\n%.*s\n", 100, c->rbuffer + 4);
 
-    // printf("****************************************************\n\n");                  
-    
+    // printf("****************************************************\n\n");
+
     // fflush(stdout);
 
     // c->wlength = c->rlength;
     // c->wbuffer = (char *)kvs_malloc(c->wlength + 5);
     // memcpy(c->wbuffer, c->rbuffer, c->rlength + 4);
 
-
     c->wlength = kvs_handler(c->rbuffer, c->rlength, &c->wbuffer);
     return c->wlength;
 }
-
 
 int kvs_response(struct conn* c) {}
 
@@ -99,7 +95,6 @@ int set_event(int fd, int event, int flag) {
     }
 }
 
-
 int event_register(int fd, int event) {
 
     if (fd < 0)
@@ -108,7 +103,6 @@ int event_register(int fd, int event) {
     conn_list[fd].fd = fd;
     conn_list[fd].r_action.recv_callback = recv_cb;
     conn_list[fd].send_callback = send_cb;
-
 
 #if ENABLE_LONG_MESSAGE
 
@@ -133,7 +127,7 @@ int accept_cb(int fd) {
     socklen_t len = sizeof(clientaddr);
 
     int clientfd = accept(fd, (struct sockaddr*)&clientaddr, &len);
-    
+
     if (clientfd < 0) {
         printf("accept errno: %d --> %s\n", errno, strerror(errno));
         return -1;
@@ -168,7 +162,6 @@ int accept_cb(int fd) {
     return 0;
 }
 
-
 #if ENABLE_LONG_MESSAGE
 
 static void clean_conn_list_recv(int fd) {
@@ -182,7 +175,6 @@ static void clean_conn_list_recv(int fd) {
     conn_list[fd].recv_state = STATE_RECV_HEADER;
     conn_list[fd].rlength = 0;
 }
-
 
 static void clean_conn_list_send(int fd) {
     if (conn_list[fd].wbuffer != NULL) {
@@ -198,7 +190,7 @@ static void clean_conn_list_send(int fd) {
 static void clean_conn_list(int fd) {
     // 1. 清理接收相关的内存和状态
     clean_conn_list_recv(fd);
-    
+
     // 2. 清理发送相关的内存和状态（这一步最容易被漏掉！）
     clean_conn_list_send(fd);
 }
@@ -371,9 +363,9 @@ int recv_cb(int fd) {
             // 清理接收状态，准备接收下一条消息
             clean_conn_list_recv(fd);
 
-            if(ret > 0)
-            // 切换到发送状态
-            set_event(fd, EPOLLOUT, 0);
+            if (ret > 0)
+                // 切换到发送状态
+                set_event(fd, EPOLLOUT, 0);
 
             return count;
         } else {
@@ -390,7 +382,6 @@ int recv_cb(int fd) {
 }
 
 #else
-
 
 int recv_cb(int fd) {
 

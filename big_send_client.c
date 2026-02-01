@@ -4,224 +4,422 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <stdint.h>
-#include <sys/stat.h>
-#include <errno.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 
-/* ================== 配置常量 ================== */
-#define SERVER_IP           "192.168.150.147"
+/* ================== 配置宏定义 ================== */
+#define SERVER_IP           "127.0.0.1"
 #define SERVER_PORT         2000
-#define MAX_PORTS           20       
-#define MAX_CMD_INPUT       1024
-#define DOWNLOAD_DIR        "./downloads"
-#define BIG_RESP_LIMIT      1000     
+#define COMMAND_COUNT       1000      // 控制命令条数
+#define SEND_MODE           MODE_RGET // 控制发送模式
 
-/* ============================================= */
+// 发送模式定义
+#define MODE_RSET           1
+#define MODE_RGET           2
+#define MODE_RMOD           3
+#define MODE_RDEL           4
+#define MODE_REXIST         5
 
-void mkdir_p(const char *path) {
-    char tmp[MAX_CMD_INPUT];
-    char *p = NULL;
-    snprintf(tmp, sizeof(tmp), "%s", path);
-    for (p = tmp + 1; *p; p++) {
-        if (*p == '/') {
-            *p = 0;
-            mkdir(tmp, S_IRWXU);
-            *p = '/';
-        }
-    }
-    mkdir(tmp, S_IRWXU);
-}
+// 响应输出文件
+#define RESPONSE_OUTPUT_FILE "client_responses.txt"
 
+/* ========================================= */
+
+// 可靠发送
 void send_all(int sockfd, const char *buf, uint32_t len) {
     uint32_t total_sent = 0;
     while (total_sent < len) {
         int n = send(sockfd, buf + total_sent, len - total_sent, 0);
-        if (n <= 0) { perror("\n[Error] 发送失败"); exit(1); }
+        if (n <= 0) { 
+            perror("[Error] Send failed"); 
+            exit(1); 
+        }
         total_sent += n;
     }
 }
 
-void receive_and_parse_batch(int sockfd) {
-    uint32_t net_total_L = 0;
-    if (recv(sockfd, &net_total_L, 4, 0) <= 0) return;
-    uint32_t total_L = ntohl(net_total_L);
-    if (total_L == 0) return;
+// 构建RESP格式的块字符串：$<length>\r\n<content>\r\n
+int build_resp_bulk_string(char *buf, const char *str, int str_len) {
+    int offset = 0;
+    buf[offset++] = '$';
+    
+    // 将长度转为字符串
+    char len_str[32];
+    int len_str_len = sprintf(len_str, "%d", str_len);
+    memcpy(buf + offset, len_str, len_str_len);
+    offset += len_str_len;
+    
+    // 添加 \r\n
+    buf[offset++] = '\r';
+    buf[offset++] = '\n';
+    
+    // 添加内容
+    memcpy(buf + offset, str, str_len);
+    offset += str_len;
+    
+    // 添加结尾 \r\n
+    buf[offset++] = '\r';
+    buf[offset++] = '\n';
+    
+    return offset;
+}
 
-    char *buffer = malloc(total_L + 1);
-    uint32_t received = 0;
-    while (received < total_L) {
-        int n = recv(sockfd, buffer + received, total_L - received, 0);
-        if (n <= 0) break;
-        received += n;
+// 构建RESP格式的数组命令
+int build_resp_command(char *buf, const char *cmd, const char *key, const char *value) {
+    int offset = 0;
+    
+    // 计算参数个数
+    int argc = 1;  // 至少包含命令本身
+    if (key != NULL) argc++;
+    if (value != NULL) argc++;
+    
+    // 构建数组头：*<count>\r\n
+    buf[offset++] = '*';
+    char count_str[32];
+    int count_str_len = sprintf(count_str, "%d", argc);
+    memcpy(buf + offset, count_str, count_str_len);
+    offset += count_str_len;
+    buf[offset++] = '\r';
+    buf[offset++] = '\n';
+    
+    // 添加命令名
+    int cmd_len = strlen(cmd);
+    offset += build_resp_bulk_string(buf + offset, cmd, cmd_len);
+    
+    // 添加key（如果有）
+    if (key != NULL) {
+        int key_len = strlen(key);
+        offset += build_resp_bulk_string(buf + offset, key, key_len);
     }
-    buffer[total_L] = '\0';
+    
+    // 添加value（如果有）
+    if (value != NULL) {
+        int value_len = strlen(value);
+        offset += build_resp_bulk_string(buf + offset, value, value_len);
+    }
+    
+    return offset;
+}
 
-    uint32_t processed = 0;
-    int idx = 1;
-    printf("\n--- 收到回复 (共 %u 字节载荷) ---\n", total_L);
-    while (processed < total_L) {
-        if (processed + 4 > total_L) break;
-        uint32_t sub_len;
-        memcpy(&sub_len, buffer + processed, 4);
-        sub_len = ntohl(sub_len);
-        char *content = buffer + processed + 4;
-        
-        if (sub_len > BIG_RESP_LIMIT) {
-            mkdir_p(DOWNLOAD_DIR);
-            char path[256];
-            snprintf(path, sizeof(path), "%s/resp_%d.txt", DOWNLOAD_DIR, idx);
-            FILE *fp = fopen(path, "wb");
-            if (fp) { fwrite(content, 1, sub_len, fp); fclose(fp); }
-            printf(" [%02d] 长度:%u -> 💾 已存至 %s\n", idx++, sub_len, path);
-        } else {
-            printf(" [%02d] 长度:%u -> %.*s\n", idx++, sub_len, (int)sub_len, content);
+// 解析RESP块字符串：$<length>\r\n<content>\r\n
+int parse_resp_bulk_string(const char *buf, int buf_len, char *content_buf, int content_buf_size, int *consumed) {
+    if (buf_len < 4 || buf[0] != '$') {
+        return -1;
+    }
+    
+    // 跳过 '$'
+    const char *p = buf + 1;
+    int length = 0;
+    
+    // 解析长度数字
+    while (p < buf + buf_len && *p >= '0' && *p <= '9') {
+        length = length * 10 + (*p - '0');
+        p++;
+    }
+    
+    // 跳过 \r\n
+    if (p + 1 >= buf + buf_len || *p != '\r' || *(p + 1) != '\n') {
+        return -1;
+    }
+    p += 2;
+    
+    // 检查缓冲区是否足够
+    if (length > content_buf_size - 1) {
+        return -1;
+    }
+    
+    // 检查是否有足够的内容
+    if (p + length + 2 > buf + buf_len) {
+        return -1;
+    }
+    
+    // 复制内容
+    memcpy(content_buf, p, length);
+    content_buf[length] = '\0';
+    
+    // 计算消耗的字节数：$ + 数字长度 + \r\n + 内容长度 + \r\n
+    int len_str_len = (int)(p - buf - 3);
+    *consumed = 1 + len_str_len + 2 + length + 2;
+    
+    return length;
+}
+
+// 解析响应并写入文件
+void parse_and_save_response(const char *resp_buf, uint32_t resp_len, FILE *output_file) {
+    const char *p = resp_buf;
+    uint32_t remaining = resp_len;
+    int response_count = 0;
+    
+    while (remaining > 0) {
+        // 查找块字符串开始标记 '$'
+        while (remaining > 0 && *p != '$') {
+            p++;
+            remaining--;
         }
-        processed += (4 + sub_len + 1);
+        
+        if (remaining == 0) break;
+        
+        // 解析块字符串
+        char content[4096];
+        int consumed = 0;
+        int content_len = parse_resp_bulk_string(p, remaining, content, sizeof(content), &consumed);
+        
+        if (content_len > 0) {
+            response_count++;
+            // 写入文件，每个响应一行
+            fprintf(output_file, "%s\n", content);
+            printf("[响应 %d] %s\n", response_count, content);
+            
+            p += consumed;
+            remaining -= consumed;
+        } else {
+            // 解析失败，跳过当前字符继续
+            p++;
+            remaining--;
+        }
     }
-    printf("--------------------------------------------\n");
-    free(buffer);
+    
+    printf("[解析完成] 共解析 %d 条响应\n", response_count);
 }
 
-// ✅ 新增：退出前发送 RSAVE 命令
-void send_rsave_and_exit(int sockfd) {
-    printf("\n[System] 正在通知服务端执行 RSAVE 存档...\n");
-    
-    // 构造 RSAVE 子包: [4B len=5]["RSAVE"][\0] -> 共 10 字节
-    char sub_packet[10];
-    uint32_t sub_len = htonl(5);
-    memcpy(sub_packet, &sub_len, 4);
-    memcpy(sub_packet + 4, "RSAVE", 5);
-    sub_packet[9] = '\0';
-
-    // 构造大包头 L: [4B total_L=10]
-    char final_pkt[14];
-    uint32_t total_L = htonl(10);
-    memcpy(final_pkt, &total_L, 4);
-    memcpy(final_pkt + 4, sub_packet, 10);
-
-    send_all(sockfd, final_pkt, 14);
-    
-    // 接收存档结果确认
-    receive_and_parse_batch(sockfd);
-    printf("[System] 存档指令已处理，客户端正在安全退出。\n");
-}
-
-char* wrap_sub_packet(const char* input, int file_mode, uint32_t *out_full_size) {
-    char *temp = strdup(input);
-    char *tokens[3] = {NULL};
-    int count = 0;
-    char *p = strtok(temp, " ");
-    while(p && count < 3) { tokens[count++] = p; p = strtok(NULL, " "); }
-
-    char *buf = NULL;
-    uint32_t body_len = 0;
-
-    if (file_mode && count == 3 && (strcmp(tokens[0], "RSET")==0 || strcmp(tokens[0], "RMOD")==0)) {
-        FILE *f = fopen(tokens[2], "rb");
-        if (!f) { printf("❌ 找不到文件: %s\n", tokens[2]); free(temp); return NULL; }
-        fseek(f, 0, SEEK_END);
-        uint32_t f_size = ftell(f);
-        fseek(f, 0, SEEK_SET);
-
-        uint32_t head_len = strlen(tokens[0]) + 1 + strlen(tokens[1]) + 1;
-        body_len = head_len + f_size;
-        buf = malloc(4 + body_len + 1);
-        uint32_t nl = htonl(body_len);
-        memcpy(buf, &nl, 4);
-        sprintf(buf + 4, "%s %s ", tokens[0], tokens[1]);
-        fread(buf + 4 + head_len, 1, f_size, f);
-        buf[4 + body_len] = '\0';
-        fclose(f);
-    } else {
-        body_len = strlen(input);
-        buf = malloc(4 + body_len + 1);
-        uint32_t nl = htonl(body_len);
-        memcpy(buf, &nl, 4);
-        memcpy(buf + 4, input, body_len);
-        buf[4 + body_len] = '\0';
+// 获取模式名称
+const char* get_mode_name(int mode) {
+    switch (mode) {
+        case MODE_RSET: return "RSET";
+        case MODE_RGET: return "RGET";
+        case MODE_RMOD: return "RMOD";
+        case MODE_RDEL: return "RDEL";
+        case MODE_REXIST: return "REXIST";
+        default: return "UNKNOWN";
     }
-    free(temp);
-    *out_full_size = 4 + body_len + 1;
-    return buf;
 }
 
 int main() {
-    int sockfd = -1;
+    printf("========================================\n");
+    printf("[Client] 批量测试客户端\n");
+    printf("模式: %s\n", get_mode_name(SEND_MODE));
+    printf("命令条数: %d\n", COMMAND_COUNT);
+    printf("========================================\n\n");
+    
+    // 创建socket
+    int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) {
+        perror("[Error] Socket creation failed");
+        return -1;
+    }
+    
+    // 连接服务器
     struct sockaddr_in addr;
-    int connected = 0;
-
-    for (int i = 0; i < MAX_PORTS; i++) {
-        sockfd = socket(AF_INET, SOCK_STREAM, 0);
-        addr.sin_family = AF_INET;
-        addr.sin_port = htons(SERVER_PORT + i);
-        addr.sin_addr.s_addr = inet_addr(SERVER_IP);
-        if (connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) == 0) {
-            printf("✅ 成功连接至端口: %d\n", SERVER_PORT + i);
-            connected = 1; break;
-        }
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(SERVER_PORT);
+    if (inet_pton(AF_INET, SERVER_IP, &addr.sin_addr) <= 0) {
+        perror("[Error] Invalid address");
         close(sockfd);
+        return -1;
     }
-    if (!connected) return -1;
-
-    printf("\n模式选择: [0]200万字节压测 [1]简单打包 [2]大文件打包\n选择 >> ");
-    int mode; 
-    if (scanf("%d", &mode) != 1) mode = -1;
-    getchar();
-
-    if (mode == 0) {
-        uint32_t stress_body = 2000000;
-        char *data = malloc(stress_body + 4 + 1 + 4);
-        uint32_t L = htonl(stress_body); 
-        uint32_t total_L = htonl(stress_body + 4 + 1);
-        memcpy(data, &total_L, 4);
-        memcpy(data + 4, &L, 4);
-        memset(data + 8, 'A', stress_body);
-        data[8 + stress_body] = '\0';
-        send_all(sockfd, data, stress_body + 9);
-        free(data);
-        receive_and_parse_batch(sockfd);
-    } else if (mode == 1 || mode == 2) {
-        while (1) {
-            int n;
-            printf("\n输入打包数量 (0存档并退出) >> ");
-            if (scanf("%d", &n) != 1 || n <= 0) break;
-            getchar();
-
-            char **sub_packets = malloc(sizeof(char*) * n);
-            uint32_t *sub_sizes = malloc(sizeof(uint32_t) * n);
-            uint32_t total_payload_L = 0;
-
-            for (int i = 0; i < n; i++) {
-                char input[MAX_CMD_INPUT];
-                printf("  命令 [%d] >> ", i + 1);
-                fgets(input, MAX_CMD_INPUT, stdin);
-                input[strcspn(input, "\n")] = 0;
-                sub_packets[i] = wrap_sub_packet(input, (mode == 2), &sub_sizes[i]);
-                if (sub_packets[i]) total_payload_L += sub_sizes[i];
+    
+    if (connect(sockfd, (struct sockaddr*)&addr, sizeof(addr)) < 0) {
+        perror("[Error] Connection failed");
+        close(sockfd);
+        return -1;
+    }
+    
+    printf("[Client] 已连接到服务器 %s:%d\n", SERVER_IP, SERVER_PORT);
+    
+    // 打开响应输出文件（覆盖模式）
+    FILE *output_file = fopen(RESPONSE_OUTPUT_FILE, "w");
+    if (output_file == NULL) {
+        perror("[Error] 无法创建响应输出文件");
+        close(sockfd);
+        return -1;
+    }
+    printf("[Client] 响应将保存到: %s\n\n", RESPONSE_OUTPUT_FILE);
+    
+    // 分配缓冲区（每条命令最多约2KB，预留足够空间）
+    char *big_buf = (char*)malloc(COMMAND_COUNT * 2048 + 4);
+    if (!big_buf) {
+        printf("[Error] 内存分配失败\n");
+        fclose(output_file);
+        close(sockfd);
+        return -1;
+    }
+    
+    // 前4字节预留用于总长度头
+    uint32_t offset = 4;
+    
+    // 根据模式构建命令
+    printf("[构建命令] 开始构建 %d 条 %s 命令...\n", COMMAND_COUNT, get_mode_name(SEND_MODE));
+    
+    for (int i = 1; i <= COMMAND_COUNT; i++) {
+        char cmd_buf[2048];
+        char key[64];
+        char value[64];
+        int cmd_len = 0;
+        
+        sprintf(key, "zz%d", i);
+        
+        switch (SEND_MODE) {
+            case MODE_RSET: {
+                sprintf(value, "zzzgw%d", i);
+                cmd_len = build_resp_command(cmd_buf, "RSET", key, value);
+                break;
             }
-
-            if (total_payload_L > 0) {
-                char *final_pkt = malloc(4 + total_payload_L);
-                uint32_t net_total_L = htonl(total_payload_L);
-                memcpy(final_pkt, &net_total_L, 4);
-                uint32_t offset = 4;
-                for (int i = 0; i < n; i++) {
-                    if (sub_packets[i]) {
-                        memcpy(final_pkt + offset, sub_packets[i], sub_sizes[i]);
-                        offset += sub_sizes[i];
-                        free(sub_packets[i]);
-                    }
-                }
-                send_all(sockfd, final_pkt, 4 + total_payload_L);
-                free(final_pkt);
-                receive_and_parse_batch(sockfd);
+            case MODE_RGET: {
+                cmd_len = build_resp_command(cmd_buf, "RGET", key, NULL);
+                break;
             }
-            free(sub_packets); free(sub_sizes);
+            case MODE_RMOD: {
+                sprintf(value, "yjx%d", i);
+                cmd_len = build_resp_command(cmd_buf, "RMOD", key, value);
+                break;
+            }
+            case MODE_RDEL: {
+                cmd_len = build_resp_command(cmd_buf, "RDEL", key, NULL);
+                break;
+            }
+            case MODE_REXIST: {
+                cmd_len = build_resp_command(cmd_buf, "REXIST", key, NULL);
+                break;
+            }
+            default: {
+                printf("[Error] 未知的模式: %d\n", SEND_MODE);
+                free(big_buf);
+                fclose(output_file);
+                close(sockfd);
+                return -1;
+            }
+        }
+        
+        // 将命令追加到缓冲区
+        memcpy(big_buf + offset, cmd_buf, cmd_len);
+        offset += cmd_len;
+        
+        // 每100条打印一次进度
+        if (i % 100 == 0) {
+            printf("[构建进度] %d/%d\n", i, COMMAND_COUNT);
         }
     }
-
-    // ✅ 核心触发：正常循环结束后，发送 RSAVE 指令
-    send_rsave_and_exit(sockfd);
-
+    
+    // 计算总长度（不包括4字节头）
+    uint32_t total_len = offset - 4;
+    
+    // 写入4字节长度头（网络字节序）
+    uint32_t net_total_len = htonl(total_len);
+    memcpy(big_buf, &net_total_len, 4);
+    
+    printf("\n[构建完成] 总包长度: %u 字节（含4字节头）\n", offset);
+    printf("[构建完成] 命令总长度: %u 字节\n", total_len);
+    printf("\n[发送] 开始发送数据...\n");
+    
+    // 发送数据
+    send_all(sockfd, big_buf, offset);
+    
+    printf("[发送] 发送完成，等待响应...\n");
+    
+    // 接收响应
+    uint32_t resp_total_len = 0;
+    if (recv(sockfd, &resp_total_len, 4, 0) == 4) {
+        uint32_t resp_len = ntohl(resp_total_len);
+        printf("[接收] 收到响应头，总长度: %u 字节\n", resp_len);
+        
+        if (resp_len > 0) {
+            char *resp_buf = (char*)malloc(resp_len + 1);
+            if (resp_buf) {
+                uint32_t received = 0;
+                while (received < resp_len) {
+                    int n = recv(sockfd, resp_buf + received, resp_len - received, 0);
+                    if (n <= 0) {
+                        printf("[Error] 接收响应数据失败\n");
+                        break;
+                    }
+                    received += n;
+                }
+                
+                if (received == resp_len) {
+                    resp_buf[resp_len] = '\0';
+                    printf("\n[解析] 开始解析响应...\n");
+                    // 解析并保存响应内容到文件
+                    parse_and_save_response(resp_buf, resp_len, output_file);
+                    printf("\n[保存] 所有响应已保存到 %s\n", RESPONSE_OUTPUT_FILE);
+                } else {
+                    printf("[Error] 接收响应数据不完整（期望 %u 字节，实际 %u 字节）\n", 
+                           resp_len, received);
+                }
+                
+                free(resp_buf);
+            }
+        }
+    } else {
+        printf("[Error] 接收响应头失败\n");
+    }
+    
+    // ========== 最后发送 RSAVE 命令 ==========
+    printf("\n========================================\n");
+    printf("[RSAVE] 开始发送 RSAVE 命令...\n");
+    
+    // 构建 RSAVE 命令
+    char rsave_cmd_buf[2048];
+    int rsave_cmd_len = build_resp_command(rsave_cmd_buf, "RSAVE", NULL, NULL);
+    
+    // 构建发送包（4字节头 + 命令）
+    char rsave_packet[2048 + 4];
+    uint32_t rsave_total_len = (uint32_t)rsave_cmd_len;
+    uint32_t net_rsave_len = htonl(rsave_total_len);
+    memcpy(rsave_packet, &net_rsave_len, 4);
+    memcpy(rsave_packet + 4, rsave_cmd_buf, rsave_cmd_len);
+    
+    printf("[RSAVE] 命令长度: %d 字节\n", rsave_cmd_len);
+    printf("[RSAVE] 发送 RSAVE 命令...\n");
+    
+    // 发送 RSAVE 命令
+    send_all(sockfd, rsave_packet, 4 + rsave_cmd_len);
+    
+    printf("[RSAVE] 发送完成，等待响应...\n");
+    
+    // 接收 RSAVE 响应
+    uint32_t rsave_resp_total_len = 0;
+    if (recv(sockfd, &rsave_resp_total_len, 4, 0) == 4) {
+        uint32_t rsave_resp_len = ntohl(rsave_resp_total_len);
+        printf("[RSAVE] 收到响应头，总长度: %u 字节\n", rsave_resp_len);
+        
+        if (rsave_resp_len > 0) {
+            char *rsave_resp_buf = (char*)malloc(rsave_resp_len + 1);
+            if (rsave_resp_buf) {
+                uint32_t rsave_received = 0;
+                while (rsave_received < rsave_resp_len) {
+                    int n = recv(sockfd, rsave_resp_buf + rsave_received, rsave_resp_len - rsave_received, 0);
+                    if (n <= 0) {
+                        printf("[RSAVE Error] 接收响应数据失败\n");
+                        break;
+                    }
+                    rsave_received += n;
+                }
+                
+                if (rsave_received == rsave_resp_len) {
+                    rsave_resp_buf[rsave_resp_len] = '\0';
+                    printf("[RSAVE] 开始解析响应...\n");
+                    // 解析并保存 RSAVE 响应内容到文件
+                    parse_and_save_response(rsave_resp_buf, rsave_resp_len, output_file);
+                    printf("[RSAVE] RSAVE 响应已保存到 %s\n", RESPONSE_OUTPUT_FILE);
+                } else {
+                    printf("[RSAVE Error] 接收响应数据不完整（期望 %u 字节，实际 %u 字节）\n", 
+                           rsave_resp_len, rsave_received);
+                }
+                
+                free(rsave_resp_buf);
+            }
+        }
+    } else {
+        printf("[RSAVE Error] 接收响应头失败\n");
+    }
+    
+    printf("========================================\n");
+    
+    printf("\n[Client] 完成\n");
+    printf("========================================\n");
+    
+    free(big_buf);
+    fclose(output_file);
     close(sockfd);
     return 0;
 }

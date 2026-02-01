@@ -15,8 +15,6 @@ extern kvs_rbtree_t global_rbtree;
 extern kvs_hash_t global_hash;
 #endif
 
-msg_buffer_t msg_buffer;
-
 /**
  * msg: request message
  * length: length of request message
@@ -58,7 +56,8 @@ void* kvs_malloc(size_t size) {
 
 void kvs_free(void* ptr) {
 
-    if(ptr == NULL) return;
+    if (ptr == NULL)
+        return;
 
 #if ENABLE_MEM_POOL
     mp_free_large(&g_kvs_pool, ptr);
@@ -68,7 +67,57 @@ void kvs_free(void* ptr) {
 #endif
 }
 
-const char* command[] = {"SET", "GET", "DEL", "MOD", "EXIST", "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "SAVE"};
+#include <string.h>
+// 假设你的自定义长度函数声明（无需实现）
+int get_sub_string_totalLength(char* s);
+
+int kvs_strcmp(char* a, char* b) {
+
+    if (a == NULL || b == NULL) {
+        return -2;
+    }
+
+    // 2. 获取自定义长度（此时a/b均非NULL，可安全调用）
+    int lengtha = get_sub_string_totalLength(a);
+    int lengthb = get_sub_string_totalLength(b);
+
+    // 3. 修复类型不匹配：转size_t，适配strncmp的参数要求，同时防御负数
+    // 额外防御：如果长度为负，强制设为0，避免越界
+    size_t len_a = (lengtha < 0) ? 0 : (size_t)lengtha;
+    size_t len_b = (lengthb < 0) ? 0 : (size_t)lengthb;
+    size_t compare_len = (len_a <= len_b) ? len_a : len_b;
+
+    // 4. 你的核心比对逻辑（完全保留，不做任何改动）
+    int res = strncmp(a, b, compare_len);
+    if (res == 0) {
+        if (lengtha < lengthb)
+            res = -1;
+        else if (lengtha > lengthb)
+            res = 1;
+        else
+            res = 0;
+    }
+
+    return res;
+}
+
+char* kvs_sub_cmd_copy(char* subString) {
+    if (subString == NULL) {
+        return NULL;
+    }
+    int subStringLength = get_sub_string_totalLength(subString);
+    // 防护2：长度负数防御，避免kvs_malloc传入负数（转成超大无符号数导致内存溢出）
+    if (subStringLength <= 0) {
+        return NULL;
+    }
+    char* res = kvs_malloc(subStringLength);
+    if (!res)
+        return NULL;
+    strncpy(res, subString, subStringLength);
+    return res;
+}
+
+const char* command[] = {"SET", "GET", "DEL", "MOD", "EXIST", "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL", "HMOD", "HEXIST"};
 
 enum {
 
@@ -95,8 +144,6 @@ enum {
     KVS_CMD_HMOD,
     KVS_CMD_HEXIST,
 
-    KVS_CMD_SAVE,
-
     KVS_CMD_COUNT,
 
 };
@@ -106,121 +153,18 @@ const char* response[] = {
 };
 
 #define KVS_MAX_TOKENS 104857
-/**
- * @param msg: 原始数据指针（前4字节是长度头）
- * @param length: 已经解析出来的消息体长度（不含4字节头）
- * @param tokens: 存储分割后的指针数组
- */
-int kvs_split_token(char* msg, int* length, char* tokens[]) {
-    if (msg == NULL || tokens == NULL || *length <= 0)
-        return -1;
-
-    // 实际文字内容的起始位置（跳过4字节长度头）
-    char* data = msg + 4;
-
-    // 初始化指针
-    tokens[0] = NULL; // CMD
-    tokens[1] = NULL; // KEY
-    tokens[2] = NULL; // VALUE
-
-    // 1. 手动寻找第一个空格 (CMD 结束)
-    int first_space_pos = -1;
-    for (int i = 0; i < (*length); i++) {
-        if (data[i] == ' ') {
-            first_space_pos = i;
-            break;
-        }
-    }
-
-    if (first_space_pos == -1) {
-        // 如果没找到空格，说明整段消息可能就是一个命令（如 "RSAVE"）
-        // 此时我们需要手动补 \0，因为后面要按字符串处理
-        // 注意：这要求调用方保证 msg+4 后面有足够的空间或不在乎原数据被改
-        data[(*length)] = '\0';
-        tokens[0] = data;
-        (*length) = 0;
-        return 1;
-    }
-
-    data[first_space_pos] = '\0'; // 截断得到 CMD
-    tokens[0] = data;
-
-    // 2. 手动寻找第二个空格 (KEY 结束)
-    int second_space_pos = -1;
-    for (int i = first_space_pos + 1; i < (*length); i++) {
-        if (data[i] == ' ') {
-            second_space_pos = i;
-            break;
-        }
-    }
-
-    if (second_space_pos == -1) {
-        // 只有 CMD 和 KEY，没有 VALUE
-        tokens[1] = data + first_space_pos + 1;
-        // 同样在末尾补 \0 确保 KEY 字符串安全
-        data[*length] = '\0';
-        //  printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
-        (*length) = 0;
-        return 2;
-    }
-
-    data[second_space_pos] = '\0'; // 截断得到 KEY
-    tokens[1] = data + first_space_pos + 1;
-
-    // 3. 提取 VALUE (二进制安全提取)
-    // Value 的起始位置是第二个空格之后
-    char* value_ptr = data + second_space_pos + 1;
-
-    // Value 的真实长度 = 总长度 - (第二个空格的索引 + 1)
-    int value_len = *length - (second_space_pos + 1);
-
-    if (value_len > 0) {
-        // // 按照物理长度分配内存
-        // tokens[2] = (char*)malloc(value_len + 1);
-        // if (tokens[2] == NULL) {
-        //     (*length) = 0;
-        //     return -1;
-        // }
-
-        // // 使用 memcpy 拷贝，保证中间的空格、换行、\0 全部被原样搬运
-        // memcpy(tokens[2], value_ptr, value_len);
-
-        // 补上结束符，方便 printf 打印。但对于存储来说，它不影响二进制内容
-        tokens[2] = data + second_space_pos + 1;
-        tokens[2][value_len] = '\0';
-    }
-
-    (*length) = value_len;
-    // // 在函数末尾修改打印
-    // if (tokens[2] != NULL) {
-    //     // 如果长度超过 100，只打印前 100 个字符预览
-    //     printf("cmd: %s\nkey: %s\nvalue_length: %d\nvalue_preview: |%s|\n", tokens[0], tokens[1], *length, tokens[2]);
-    // } else {
-    //     printf("cmd: %s\nkey: %s\nno value\n", tokens[0], tokens[1]);
-    // }
-    return 3;
-}
 
 // 辅助函数：构建带 4 字节头的响应包
 // 返回值：总包长度 (header + body)
-static int kvs_build_response(char** response_ptr, const char* content, int content_len) {
-    if (content == NULL) return -1;
-
-    // 1. 申请内存：4 字节头 + 内容长度 + 1 字节预留位(\0)
-    int total_len = content_len + 4;
-    *response_ptr = (char*)kvs_malloc(total_len + 1);  
-    if (*response_ptr == NULL) return -1;
-
-    // 2. 填入 4 字节头（转换为网络字节序/大端）
-    uint32_t net_len = htonl(content_len);
-    memcpy(*response_ptr, &net_len, 4);
-
-    // 3. 填入内容
-    memcpy(*response_ptr + 4, content, content_len);
-
-    // 4. 补一个 \0 方便打印调试（不计入总长度）
-    (*response_ptr)[total_len] = '\0';
-    // printf("total_len: %d\n",total_len);
+static int kvs_build_response(char** response_ptr, char* content, int content_len) {
+    if (content == NULL)
+        return -1;
+    int total_len = 0;
+    if (response_ptr != NULL) {
+        total_len = get_sub_string_totalLength(content);
+        *response_ptr = kvs_sub_cmd_copy(content);
+    }
+    // printf("total_len: %d, response_ptr: %p\n", total_len, response_ptr);
     return total_len;
 }
 
@@ -228,12 +172,19 @@ static int kvs_build_response(char** response_ptr, const char* content, int cont
 // 注意：response 改成了 char** 才能修改外部的 wbuffer 指针
 
 int kvs_filter_protocol(char** tokens, int count, char** response, int value_length) {
-    if (tokens == NULL || count == 0 || response == NULL)
+    if (tokens == NULL || count == 0)
         return -1;
 
     int cmd = KVS_CMD_START;
     for (cmd = KVS_CMD_START; cmd < KVS_CMD_COUNT; cmd++) {
-        if (strcmp(tokens[0], command[cmd]) == 0) {
+
+        char* cmd_string = tokens[0];
+        int cmd_length = 0;
+
+        get_sub_cmd(&cmd_string, &cmd_length);
+
+        if (strncmp(cmd_string, command[cmd], cmd_length) == 0) {
+
             break;
         }
     }
@@ -304,11 +255,11 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
         case KVS_CMD_RSET:
             ret = kvs_rbtree_set(&global_rbtree, key, value, value_length);
             if (ret < 0) {
-                length = kvs_build_response(response, "ERROR\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 7);
             } else if (ret == 0) {
-                length = kvs_build_response(response, "OK\r\n", 4);
+                length = kvs_build_response(response, "$2\r\nOK\r\n", 4);
             } else {
-                length = kvs_build_response(response, "EXIST\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nEXIST\r\n", 7);
             }
             break;
 
@@ -316,40 +267,51 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
             // printf("KVS_CMD_RGET\n");
             char* result = kvs_rbtree_get(&global_rbtree, key);
             if (result == NULL) {
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 10);
             } else {
                 // 如果是长文章，strlen 也是二进制安全的，因为你之前存入时补了 \0
                 // printf("!!! %s %ld\n", result, strlen(result));
-                length = kvs_build_response(response, result, strlen(result));
+
+                length = kvs_build_response(response, result, 0);
             }
             break;
         }
 
         case KVS_CMD_RDEL:
             ret = kvs_rbtree_del(&global_rbtree, key);
-            if (ret < 0) length = kvs_build_response(response, "DEL ERROR\r\n", 11);
-            else if (ret == 0) length = kvs_build_response(response, "DEL OK\r\n", 8);
-            else length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
+            if (ret < 0)
+                length = kvs_build_response(response, "$9\r\nDEL ERROR\r\n", 11);
+            else if (ret == 0)
+                length = kvs_build_response(response, "$6\r\nDEL OK\r\n", 8);
+            else
+                length = kvs_build_response(response, "$12\r\nDEL NO EXIST\r\n", 14);
             break;
 
         case KVS_CMD_RMOD:
             ret = kvs_rbtree_mod(&global_rbtree, key, value, value_length);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
+            if (ret < 0)
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 7);
+            else if (ret == 0)
+                length = kvs_build_response(response, "$2\r\nOK\r\n", 4);
+            else
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 10);
             break;
 
         case KVS_CMD_REXIST:
             ret = kvs_rbtree_exsit(&global_rbtree, key);
-            if (ret == 0) length = kvs_build_response(response, "EXIST\r\n", 7);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
+            if (ret == 0)
+                length = kvs_build_response(response, "$5\r\nEXIST\r\n", 7);
+            else
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 10);
             break;
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_RSAVE:
             ret = kvs_rbtree_load_in_file(&global_rbtree);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else length = kvs_build_response(response, "RSAVE SUCCESSFUL\r\n", 18);
+            if (ret < 0)
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 7);
+            else
+                length = kvs_build_response(response, "$16\r\nRSAVE SUCCESSFUL\r\n", 18);
             break;
 #endif
 #endif
@@ -357,43 +319,51 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 #if ENABLE_HASH
         case KVS_CMD_HSET:
             ret = kvs_hash_set(&global_hash, key, value);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "EXIST\r\n", 7);
+            if (ret < 0)
+                length = kvs_build_response(response, "ERROR\r\n", 7);
+            else if (ret == 0)
+                length = kvs_build_response(response, "OK\r\n", 4);
+            else
+                length = kvs_build_response(response, "EXIST\r\n", 7);
             break;
 
         case KVS_CMD_HGET: {
             char* result = kvs_hash_get(&global_hash, key);
-            if (result == NULL) length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            else length = kvs_build_response(response, result, strlen(result));
+            if (result == NULL)
+                length = kvs_build_response(response, "NO EXIST\r\n", 10);
+            else
+                length = kvs_build_response(response, result, strlen(result));
             break;
         }
 
         case KVS_CMD_HDEL:
             ret = kvs_hash_del(&global_hash, key);
-            if (ret < 0) length = kvs_build_response(response, "DEL ERROR\r\n", 11);
-            else if (ret == 0) length = kvs_build_response(response, "DEL OK\r\n", 8);
-            else length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
+            if (ret < 0)
+                length = kvs_build_response(response, "DEL ERROR\r\n", 11);
+            else if (ret == 0)
+                length = kvs_build_response(response, "DEL OK\r\n", 8);
+            else
+                length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
             break;
 
         case KVS_CMD_HMOD:
             ret = kvs_hash_mod(&global_hash, key, value);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
+            if (ret < 0)
+                length = kvs_build_response(response, "ERROR\r\n", 7);
+            else if (ret == 0)
+                length = kvs_build_response(response, "OK\r\n", 4);
+            else
+                length = kvs_build_response(response, "NO EXIST\r\n", 10);
             break;
 
         case KVS_CMD_HEXIST:
             ret = kvs_hash_exist(&global_hash, key);
-            if (ret == 0) length = kvs_build_response(response, "EXIST\r\n", 7);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
+            if (ret == 0)
+                length = kvs_build_response(response, "EXIST\r\n", 7);
+            else
+                length = kvs_build_response(response, "NO EXIST\r\n", 10);
             break;
 #endif
-
-        case KVS_CMD_SAVE:
-            flush_buffer_to_file(&msg_buffer);
-            length = kvs_build_response(response, "SAVE SUCCESSFUL\r\n", 17);
-            break;
 
         default:
             length = kvs_build_response(response, "UNKNOWN COMMAND\r\n", 17);
@@ -402,196 +372,178 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 
     return length; // 返回包含 4 字节头的总长度
 }
-
 
 #else
-// 注意：response 改成了 char** 才能修改外部的 wbuffer 指针
-int kvs_filter_protocol(char** tokens, int count, char** response, int value_length) {
-    if (tokens == NULL || count == 0 || response == NULL)
+
+#endif
+
+/**
+ 给出起始地址测量出整个字符串的长度（根据$号的识别和探测）
+  @param string_head: 当前要解析的字符串的首地址
+ */
+int get_sub_string_totalLength(char* string_head) {
+
+    char* string_current = string_head;
+
+    if ((*string_current) != '$') {
+        printf("(*string_current) != '$'");
         return -1;
-
-    int cmd = KVS_CMD_START;
-    for (cmd = KVS_CMD_START; cmd < KVS_CMD_COUNT; cmd++) {
-        if (strcmp(tokens[0], command[cmd]) == 0) {
-            break;
-        }
     }
 
-    int length = -1; // 这里的 length 最终代表回发的 wlength (含头)
-    int ret = 0;
+    //跳过‘$’
+    string_current++;
 
-    char* key = tokens[1];
-    char* value = tokens[2];
-
-    switch (cmd) {
-
-#if ENABLE_ARRAY
-        case KVS_CMD_SET:
-            ret = kvs_array_set(&global_array, key, value);
-            if (ret < 0) {
-                length = kvs_build_response(response, "ERROR\r\n", 7);
-            } else if (ret == 0) {
-                length = kvs_build_response(response, "OK\r\n", 4);
-            } else {
-                length = kvs_build_response(response, "EXIST\r\n", 7);
-            }
-            break;
-
-        case KVS_CMD_GET: {
-            char* result = kvs_array_get(&global_array, key);
-            if (result == NULL) {
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            } else {
-                length = kvs_build_response(response, result, strlen(result));
-            }
-            break;
-        }
-
-        case KVS_CMD_DEL:
-            ret = kvs_array_del(&global_array, key);
-            if (ret < 0) {
-                length = kvs_build_response(response, "DEL ERROR\r\n", 11);
-            } else if (ret == 0) {
-                length = kvs_build_response(response, "DEL OK\r\n", 8);
-            } else {
-                length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
-            }
-            break;
-
-        case KVS_CMD_MOD:
-            ret = kvs_array_mod(&global_array, key, value);
-            if (ret < 0) {
-                length = kvs_build_response(response, "ERROR\r\n", 7);
-            } else if (ret == 0) {
-                length = kvs_build_response(response, "OK\r\n", 4);
-            } else {
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            }
-            break;
-
-        case KVS_CMD_EXIST:
-            ret = kvs_array_exsit(&global_array, key);
-            if (ret == 0) {
-                length = kvs_build_response(response, "EXIST\r\n", 7);
-            } else {
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            }
-            break;
-#endif
-
-#if ENABLE_RBTREE
-        case KVS_CMD_RSET:
-            ret = kvs_rbtree_set(&global_rbtree, key, value);
-            if (ret < 0) {
-                length = kvs_build_response(response, "ERROR\r\n", 7);
-            } else if (ret == 0) {
-                length = kvs_build_response(response, "OK\r\n", 4);
-            } else {
-                length = kvs_build_response(response, "EXIST\r\n", 7);
-            }
-            break;
-
-        case KVS_CMD_RGET: {
-            char* result = kvs_rbtree_get(&global_rbtree, key);
-            if (result == NULL) {
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            } else {
-                // 如果是长文章，strlen 也是二进制安全的，因为你之前存入时补了 \0
-                length = kvs_build_response(response, result, strlen(result));
-            }
-            break;
-        }
-
-        case KVS_CMD_RDEL:
-            ret = kvs_rbtree_del(&global_rbtree, key);
-            if (ret < 0) length = kvs_build_response(response, "DEL ERROR\r\n", 11);
-            else if (ret == 0) length = kvs_build_response(response, "DEL OK\r\n", 8);
-            else length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
-            break;
-
-        case KVS_CMD_RMOD:
-            ret = kvs_rbtree_mod(&global_rbtree, key, value);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            break;
-
-        case KVS_CMD_REXIST:
-            ret = kvs_rbtree_exsit(&global_rbtree, key);
-            if (ret == 0) length = kvs_build_response(response, "EXIST\r\n", 7);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            break;
-
-#if KVS_FULL_PERSISTENCE
-        case KVS_CMD_RSAVE:
-            ret = kvs_rbtree_load_in_file(&global_rbtree);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else length = kvs_build_response(response, "RSAVE SUCCESSFUL\r\n", 18);
-            break;
-#endif
-#endif
-
-#if ENABLE_HASH
-        case KVS_CMD_HSET:
-            ret = kvs_hash_set(&global_hash, key, value);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "EXIST\r\n", 7);
-            break;
-
-        case KVS_CMD_HGET: {
-            char* result = kvs_hash_get(&global_hash, key);
-            if (result == NULL) length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            else length = kvs_build_response(response, result, strlen(result));
-            break;
-        }
-
-        case KVS_CMD_HDEL:
-            ret = kvs_hash_del(&global_hash, key);
-            if (ret < 0) length = kvs_build_response(response, "DEL ERROR\r\n", 11);
-            else if (ret == 0) length = kvs_build_response(response, "DEL OK\r\n", 8);
-            else length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
-            break;
-
-        case KVS_CMD_HMOD:
-            ret = kvs_hash_mod(&global_hash, key, value);
-            if (ret < 0) length = kvs_build_response(response, "ERROR\r\n", 7);
-            else if (ret == 0) length = kvs_build_response(response, "OK\r\n", 4);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            break;
-
-        case KVS_CMD_HEXIST:
-            ret = kvs_hash_exist(&global_hash, key);
-            if (ret == 0) length = kvs_build_response(response, "EXIST\r\n", 7);
-            else length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            break;
-#endif
-
-        case KVS_CMD_SAVE:
-            flush_buffer_to_file(&msg_buffer);
-            length = kvs_build_response(response, "SAVE SUCCESSFUL\r\n", 17);
-            break;
-
-        default:
-            length = kvs_build_response(response, "UNKNOWN COMMAND\r\n", 17);
+    int string_length = 0; //换算数字的大小
+    int number_length = 0;
+    while (1) {
+        if ((*string_current) >= '0' && (*string_current) <= '9') {
+            string_length = string_length * 10 + ((*string_current) - '0');
+            number_length++;
+            string_current++;
+        } else
             break;
     }
-    return length; // 返回包含 4 字节头的总长度
+
+    //这里我们把前面的'$'还有前后的/r/n还有后面的数字长度都算进来
+    string_length = string_length + 1 + 4 + number_length;
+
+    return string_length;
 }
 
-#endif
+/**
+ 给出起始地址测量出整个字符串的长度（根据$号的识别和探测）
+  @param string_head: 当前要解析的字符串的首地址
+ */
+int get_sub_cmd(char** sub_cmd_head, int* sub_cmd_length) {
 
+    char* string_current = *sub_cmd_head;
+
+    if ((*string_current) != '$') {
+        printf("(*string_current) != '$'");
+        return -1;
+    }
+
+    //跳过‘$’
+    string_current++;
+    int string_length = 0; //换算数字的大小
+    while (1) {
+        if ((*string_current) >= '0' && (*string_current) <= '9') {
+            string_length = string_length * 10 + ((*string_current) - '0');
+            string_current++;
+        } else
+            break;
+    }
+
+    // 跳过/r/n
+    string_current += 2;
+    *sub_cmd_head = string_current;
+    *sub_cmd_length = string_length;
+    return string_length;
+}
+
+/**
+ 获取一条命令里面元素个数（就是获取*号后面的数字的大小）
+ @param cmd_head: 当前要解析的命令的首地址
+ */
+
+int get_cmd_subString_count(char** cmd_head) {
+
+    char* cmd_current = *cmd_head;
+
+    if ((*cmd_current) != '*') {
+        return -1;
+    }
+
+    cmd_current++;
+    //读取数字
+    int cmd_count = 0;
+    while (1) {
+        if ((*cmd_current) >= '0' && (*cmd_current) <= '9') {
+            cmd_count = cmd_count * 10 + ((*cmd_current) - '0');
+            cmd_current++;
+        } else
+            break;
+    }
+
+    cmd_current += 2;
+    *cmd_head = cmd_current;
+
+    return cmd_count;
+}
+
+/**
+ 给出命令的起始位置，返回整条命令的长度
+ @param cmd_head: 当前要解析的命令的首地址
+ */
+
+int get_length_of_cmd(char* cmd_head) {
+    char* cmd_current = cmd_head;
+    if ((*cmd_current) != '*') {
+        return -1;
+    }
+
+    cmd_current++;
+
+    //读取数字
+    int cmd_count = 0;
+    int cmd_length = 1;
+
+    while (1) {
+        if ((*cmd_current) >= '0' && (*cmd_current) <= '9') {
+            cmd_count = cmd_count * 10 + ((*cmd_current) - '0');
+            cmd_length++;
+            cmd_current++;
+        } else
+            break;
+    }
+
+    // 跳过/r/n
+    cmd_current += 2;
+    cmd_length += 2;
+
+    for (int i = 0; i < cmd_count; i++) {
+        int sub_length = get_sub_string_totalLength(cmd_current);
+        cmd_length += sub_length;
+        cmd_current += sub_length;
+    }
+
+    return cmd_length;
+}
+
+/**
+ * @param msg: 原始数据指针（前4字节是长度头）
+ * @param length: 已经解析出来的消息体长度（不含4字节头）
+ * @param tokens: 存储分割后的指针数组
+ */
+//直接提取出数组的每个元素，并且返回元素的个数
+
+int kvs_split_token(char* msg, int* length, char** tokens) {
+    int count = get_cmd_subString_count(&msg);
+    if (count > 3) {
+        return -1;
+    }
+    char* iter = msg; // 此时 msg 已经被 get_cmd_subString_count 修改，指向第一个元素
+    for (int i = 0; i < count; i++) {
+        tokens[i] = iter;
+        int sublength = get_sub_string_totalLength(iter);
+        // 使用 %.*s 精确控制打印长度，避免 \r\n 导致显示问题
+        // printf("tokens[%d] (长度=%d):\n%.*s\n", i, sublength, sublength, tokens[i]);
+        iter += sublength;
+    }
+    return count; // 必须返回 count
+}
 
 int kvs_protocol(char* msg, int length, char** response) {
 
-    if (msg == NULL || length <= 0 || response == NULL)
+    if (msg == NULL || length <= 0)
         return -1;
 
     // printf("len %d: msg %s\n", length, msg);
 
     char* tokens[3] = {0};
     int count = kvs_split_token(msg, &length, tokens);
-
+    // printf("tokens count: %d\n", count);
+    // printf("@@@@@@");
     if (count == -1)
         return -1;
 
@@ -601,9 +553,10 @@ int kvs_protocol(char* msg, int length, char** response) {
 
     return ret;
 }
-
-void flush_buffer_to_file(msg_buffer_t* msg_buffer) {
-    if (msg_buffer->mLength == 0) return;
+void flush_buffer_to_file(char* msg) {
+    int mLength = get_length_of_cmd(msg);
+    if (mLength == 0)
+        return;
 
     /* ✅ 修改部分：使用 "ab" (二进制追加) 模式打开，确保跨平台换行符不被干扰 */
     FILE* file = fopen(LOG_FILE, "ab");
@@ -612,260 +565,416 @@ void flush_buffer_to_file(msg_buffer_t* msg_buffer) {
         return;
     }
 
-    /* ✅ 修改部分：直接将内存缓冲区按字节数一次性写入，保持紧凑存储 */
-    fwrite(msg_buffer->msgs, 1, msg_buffer->mLength, file);
+    /* ✅ 修改部分：先写入4字节长度头（网络字节序），再写入完整命令 */
+    uint32_t net_len = htonl((uint32_t)mLength);
+    fwrite(&net_len, 1, 4, file);
+
+    /* ✅ 修改部分：写入完整的RESP格式命令 */
+    fwrite(msg, 1, mLength, file);
+
     fclose(file);
 
-    msg_buffer->mLength = 0; // 清空内存缓冲区
-    printf("[AOF] 缓冲区数据已安全刷入二进制日志文件。\n");
+    // printf("[AOF] 缓冲区数据已安全刷入二进制日志文件（长度头+命令）。\n");
 }
 
-//增量式持久化
-
-// // 增量式持久化 - 纯二进制流追加
-// int kvs_protocol_incremental_persistence(char* msg, int length, char** response) {
-//     /* ✅ 修改部分：计算含 4 字节头的总长度，并预先拷贝一份原始数据，
-//        因为 kvs_protocol 内部会原地修改（截断） msg 内容 */
-//     int full_packet_len = length + 4;
-//     char* msg_copy = (char*)kvs_malloc(full_packet_len);
-//     if (!msg_copy) return -1;
-//     memcpy(msg_copy, msg, full_packet_len);
-
-//     // 执行命令（注意：msg 的内容在此调用后会被 split_token 插入 '\0' 破坏掉）
-//     int ret = kvs_protocol(msg, length, response);
-
-//     /* ✅ 修改部分：仅在业务逻辑成功(ret != -1) 且不是 SAVE 命令时才记录日志 */
-//     if (ret == -1) {
-//         kvs_free(msg_copy);
-//         return -1;
-//     }
-
-//     // 过滤 SAVE 命令：SAVE 指令在 msg + 4 的位置
-//     if (strncmp(msg_copy + 4, "SAVE", 4) == 0) {
-//         kvs_free(msg_copy);
-//         return ret;
-//     }
-
-//     /* ✅ 修改部分：检查缓冲区空间，如果塞不下当前的 full_packet_len，则先刷盘 */
-//     if (msg_buffer.mLength + full_packet_len > MAX_MSG_BUFFER_LENGTH) {
-//         flush_buffer_to_file(&msg_buffer);
-//     }
-
-//     /* ✅ 修改部分：一股脑拷贝完整的二进制包（含头），不加任何换行符 \n */
-//     memcpy(msg_buffer.msgs + msg_buffer.mLength, msg_copy, full_packet_len);
-//     msg_buffer.mLength += full_packet_len;
-
-//     kvs_free(msg_copy);
-//     return ret;
-// }
 
 
 // 增量式持久化 - 处理被拆解出来的每一条子命令
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response) {
-    // 计算包含子头部的总长度
-    int full_packet_len = length + 4;
 
-    /* ✅ 修改部分：必须先拷贝原始数据。
-       因为 kvs_protocol 会调用 split_token，后者会在 msg 指向的内存里写 '\0'。
-       如果不拷贝，大包中下一条命令的长度头会被破坏。 */
-    char* msg_copy = (char*)kvs_malloc(full_packet_len + 1); 
-    if (!msg_copy) return -1;
-    memcpy(msg_copy, msg, full_packet_len);
-    msg_copy[full_packet_len] = '\0'; // 强制封底，双重保险
+    int ret = kvs_protocol(msg, length, response);
 
-    /* ✅ 修改部分：使用副本 msg_copy 执行业务逻辑，保护原始 msg 缓冲区 */
-    int ret = kvs_protocol(msg_copy, length, response);
-
-    // 仅在业务逻辑成功且不是 SAVE 时记录日志
     if (ret == -1) {
-        kvs_free(msg_copy);
         return -1;
     }
-
-    if (strncmp(msg_copy + 4, "SAVE", 4) == 0) {
-        kvs_free(msg_copy);
+    
+    // 解析命令类型，判断是否需要持久化
+    char* ptr = msg;
+    int count = get_cmd_subString_count(&ptr);
+    if (count <= 0) {
+        // 无法解析命令，不进行持久化
         return ret;
     }
-
-    // AOF 缓冲区管理
-    if (msg_buffer.mLength + full_packet_len > MAX_MSG_BUFFER_LENGTH) {
-        flush_buffer_to_file(&msg_buffer);
+    
+    // 获取第一个元素（命令名）
+    int cmd_length = 0;
+    int parse_ret = get_sub_cmd(&ptr, &cmd_length);
+    if (parse_ret < 0 || cmd_length <= 0) {
+        // 无法解析命令名，不进行持久化
+        return ret;
     }
-
-    // 存入 AOF 日志 (紧凑存储，不带 '\0')
-    memcpy(msg_buffer.msgs + msg_buffer.mLength, msg_copy, full_packet_len);
-    msg_buffer.mLength += full_packet_len;
-
-    kvs_free(msg_copy);
+    
+    // 需要持久化的命令列表（只有这些命令会改变数据状态）
+    const char* persist_commands[] = {"RSET", "RMOD", "RDEL"};
+    const int persist_cmd_count = 3;
+    const int persist_cmd_lens[] = {4, 4, 4};  // RSET, RMOD, RDEL 都是4个字符
+    
+    // 安全地比较命令名（防止溢出）
+    int need_persist = 0;
+    for (int i = 0; i < persist_cmd_count; i++) {
+        // 使用实际命令长度和已知命令长度的最小值进行比较
+        int compare_len = (cmd_length < persist_cmd_lens[i]) ? cmd_length : persist_cmd_lens[i];
+        
+        // 安全比较：使用 strncmp，长度限制为 compare_len
+        if (strncmp(ptr, persist_commands[i], compare_len) == 0) {
+            // 进一步检查：确保长度也匹配（防止 "RSETX" 被误判为 "RSET"）
+            if (cmd_length == persist_cmd_lens[i]) {
+                need_persist = 1;
+                break;
+            }
+        }
+    }
+    
+    // 只对需要持久化的命令进行落盘
+    if (need_persist) {
+        flush_buffer_to_file(msg);
+    }
+    
+    // 注意：msg 不是在此函数内分配的内存，不能释放
     return ret;
 }
 
-
-/* ✅ 最终修正：使用堆内存管理响应指针栈，支持超大规模批量处理 */
+/* ✅ 优化版本：使用链表结构替代大数组，节省内存 */
 int kvs_protocol_batch_wrapper(char* msg, int length, char** response) {
     if (msg == NULL || length < 4)
         return -1;
+
+    // 定义响应链表节点结构（函数内定义）
+    typedef struct response_node {
+        char* response_ptr;
+        struct response_node* next;
+    } response_node_t;
 
     // 1. 获取整个大包的总长度 L
     uint32_t L_net;
     memcpy(&L_net, msg, 4);
     uint32_t L = ntohl(L_net);
 
-    char* current_ptr = msg + 4; 
+    char* current_ptr = msg + 4;
     uint32_t processed = 0;
     int last_ret = 0;
 
-    /* ✅ 修改点 1：将指针栈改为堆分配 */
-    // 申请一个能存放 KVS_MAX_TOKENS 个 char* 的数组
-    char** responses_stack = (char**)kvs_malloc(sizeof(char*) * KVS_MAX_TOKENS);
-    if (responses_stack == NULL) return -1;
-    memset(responses_stack, 0, sizeof(char*) * KVS_MAX_TOKENS);
-
+    // 2. 使用链表存储响应（尾插法）
+    response_node_t* head = NULL; // 链表头
+    response_node_t* tail = NULL; // 链表尾（用于尾插）
     int responses_count = 0;
-    uint32_t total_responses_payload_size = 0; 
+    uint32_t total_responses_payload_size = 0;
 
-    // 2. 循环拆解并执行命令
+    // 3. 循环拆解并执行命令
     while (processed < L && responses_count < KVS_MAX_TOKENS) {
-        uint32_t sub_len_net;
-        memcpy(&sub_len_net, current_ptr, 4);
-        uint32_t sub_len = ntohl(sub_len_net);
-        
-        // printf("[Debug] 收到请求子包: 长度=%u\n", sub_len);
+        // 直接计算出此条命令的总长度
+        int sub_len = get_length_of_cmd(current_ptr);
 
-        last_ret = kvs_protocol_incremental_persistence(current_ptr, (int)sub_len, &responses_stack[responses_count]);
-
-        if (responses_stack[responses_count] != NULL) {
-            uint32_t sub_res_len_net;
-            memcpy(&sub_res_len_net, responses_stack[responses_count], 4);
-            uint32_t sub_res_len = ntohl(sub_res_len_net);
-            
-            // 累计子包物理全长：4字节头 + 内容 + 1字节 '\0'
-            total_responses_payload_size += (sub_res_len + 4 + 1);
-            responses_count++;
+        if (sub_len <= 0) {
+            // 命令长度无效，跳过
+            break;
         }
 
-        uint32_t step = 4 + sub_len + 1;
+        // 创建新的响应节点
+        response_node_t* new_node = (response_node_t*)kvs_malloc(sizeof(response_node_t));
+        if (new_node == NULL) {
+            // 内存分配失败，清理已分配的节点并返回
+            response_node_t* current = head;
+            while (current != NULL) {
+                if (current->response_ptr) {
+                    kvs_free(current->response_ptr);
+                }
+                response_node_t* temp = current;
+                current = current->next;
+                kvs_free(temp);
+            }
+            return -1;
+        }
+
+        new_node->response_ptr = NULL;
+        new_node->next = NULL;
+
+        // 调用协议处理函数
+        last_ret = kvs_protocol_incremental_persistence(current_ptr, sub_len, &(new_node->response_ptr));
+
+        // 如果响应不为空，加入链表并累计大小
+        if (new_node->response_ptr != NULL) {
+            // 累计子包物理全长
+            total_responses_payload_size += get_sub_string_totalLength(new_node->response_ptr);
+            responses_count++;
+
+            // 尾插法：将新节点连接到链表尾部
+            if (head == NULL) {
+                // 第一个节点
+                head = new_node;
+                tail = new_node;
+            } else {
+                // 连接到尾部
+                tail->next = new_node;
+                tail = new_node;
+            }
+        } else {
+            // 响应为空，释放节点
+            kvs_free(new_node);
+        }
+
+        uint32_t step = sub_len;
         current_ptr += step;
         processed += step;
     }
 
-    /* ✅ 修改点 2：合并逻辑 */
+    // 4. 合并所有响应到最终缓冲区
     int final_wlength = 0;
-    if (responses_count > 0) {
+    if (responses_count > 0 && total_responses_payload_size > 0) {
         *response = (char*)kvs_malloc(total_responses_payload_size + 4);
         if (*response != NULL) {
             // 写入总长度头
             uint32_t net_total_payload_L = htonl(total_responses_payload_size);
             memcpy(*response, &net_total_payload_L, 4);
 
-            char* dest_ptr = *response + 4; 
-            for (int i = 0; i < responses_count; i++) {
-                char* sub_res_ptr = responses_stack[i];
-                
-                uint32_t sub_res_body_len_net;
-                memcpy(&sub_res_body_len_net, sub_res_ptr, 4);
-                uint32_t sub_res_full_size = ntohl(sub_res_body_len_net) + 4 + 1;
+            char* dest_ptr = *response + 4;
+            response_node_t* current = head;
 
-                memcpy(dest_ptr, sub_res_ptr, sub_res_full_size);
-                dest_ptr += sub_res_full_size;
+            // 按顺序合并所有响应并释放节点
+            while (current != NULL) {
+                if (current->response_ptr != NULL) {
+                    int sub_res_full_size = get_sub_string_totalLength(current->response_ptr);
+                    memcpy(dest_ptr, current->response_ptr, sub_res_full_size);
+                    dest_ptr += sub_res_full_size;
 
-                // 拷贝完立刻释放子回复内存块
-                kvs_free(sub_res_ptr);
-                responses_stack[i] = NULL;
+                    // 拷贝完立刻释放子回复内存块
+                    kvs_free(current->response_ptr);
+                    current->response_ptr = NULL;
+                }
+
+                // 释放当前节点并移动到下一个
+                response_node_t* temp = current;
+                current = current->next;
+                kvs_free(temp);
             }
-            final_wlength = (int)(total_responses_payload_size + 4);
-        }
-    }
 
-    /* ✅ 修改点 3：释放堆上的指针栈内存 */
-    // 即使发生错误，也要确保释放这个临时数组
-    if (responses_stack != NULL) {
-        // 如果是因为出错提前退出，需要清理没来得及合并的子包
-        for (int i = 0; i < responses_count; i++) {
-            if (responses_stack[i]) kvs_free(responses_stack[i]);
+            final_wlength = (int)(total_responses_payload_size + 4);
+        } else {
+            // *response 分配失败，清理所有节点
+            response_node_t* current = head;
+            while (current != NULL) {
+                if (current->response_ptr) {
+                    kvs_free(current->response_ptr);
+                }
+                response_node_t* temp = current;
+                current = current->next;
+                kvs_free(temp);
+            }
+            return -1;
         }
-        kvs_free(responses_stack);
+    } else {
+        // 没有响应，清理链表（虽然正常情况下head应该为NULL）
+        response_node_t* current = head;
+        while (current != NULL) {
+            if (current->response_ptr) {
+                kvs_free(current->response_ptr);
+            }
+            response_node_t* temp = current;
+            current = current->next;
+            kvs_free(temp);
+        }
     }
 
     return final_wlength;
 }
 
+// /* ✅ 最终修正：使用堆内存管理响应指针栈，支持超大规模批量处理 */
+// int kvs_protocol_batch_wrapper(char* msg, int length, char** response) {
+//     if (msg == NULL || length < 4)
+//         return -1;
+
+//     // 1. 获取整个大包的总长度 L
+//     uint32_t L_net;
+//     memcpy(&L_net, msg, 4);
+//     uint32_t L = ntohl(L_net);
+
+//     char* current_ptr = msg + 4;
+//     uint32_t processed = 0;
+//     int last_ret = 0;
+
+//     /* ✅ 修改点 1：将指针栈改为堆分配 */
+//     // 申请一个能存放 KVS_MAX_TOKENS 个 char* 的数组
+//     char** responses_stack = (char**)kvs_malloc(sizeof(char*) * KVS_MAX_TOKENS);
+//     if (responses_stack == NULL)
+//         return -1;
+//     memset(responses_stack, 0, sizeof(char*) * KVS_MAX_TOKENS);
+
+//     int responses_count = 0;
+//     uint32_t total_responses_payload_size = 0;
+
+//     // 2. 循环拆解并执行命令
+//     while (processed < L && responses_count < KVS_MAX_TOKENS) {
+
+//         //直接计算出此条命令的总长度
+//         int sub_len = get_length_of_cmd(current_ptr);
+
+//         // printf("cmd len: %d:\n%.*s\n", sub_len, sub_len, current_ptr);
+//         last_ret = kvs_protocol_incremental_persistence(current_ptr, sub_len, &responses_stack[responses_count]);
+
+//         if (responses_stack[responses_count] != NULL) {
+//             // 累计子包物理全长：4字节头 + 内容 + 1字节 '\0'
+//             total_responses_payload_size += get_sub_string_totalLength(responses_stack[responses_count]);
+//             responses_count++;
+//         }
+
+//         uint32_t step = sub_len;
+//         current_ptr += step;
+//         processed += step;
+//     }
+
+//     /* ✅ 修改点 2：合并逻辑 */
+//     int final_wlength = 0;
+//     if (responses_count > 0) {
+//         *response = (char*)kvs_malloc(total_responses_payload_size + 4);
+//         if (*response != NULL) {
+//             // 写入总长度头
+//             uint32_t net_total_payload_L = htonl(total_responses_payload_size);
+//             memcpy(*response, &net_total_payload_L, 4);
+
+//             char* dest_ptr = *response + 4;
+//             for (int i = 0; i < responses_count; i++) {
+//                 char* sub_res_ptr = responses_stack[i];
+
+//                 int sub_res_full_size = get_sub_string_totalLength(sub_res_ptr);
+//                 memcpy(dest_ptr, sub_res_ptr, sub_res_full_size);
+//                 dest_ptr += sub_res_full_size;
+
+//                 // 拷贝完立刻释放子回复内存块
+//                 kvs_free(sub_res_ptr);
+//                 responses_stack[i] = NULL;
+//             }
+//             final_wlength = (int)(total_responses_payload_size + 4);
+//         }
+//     }
+
+//     /* ✅ 修改点 3：释放堆上的指针栈内存 */
+//     // 即使发生错误，也要确保释放这个临时数组
+//     if (responses_stack != NULL) {
+//         // 如果是因为出错提前退出，需要清理没来得及合并的子包
+//         for (int i = 0; i < responses_count; i++) {
+//             if (responses_stack[i])
+//                 kvs_free(responses_stack[i]);
+//         }
+//         kvs_free(responses_stack);
+//     }
+//     return final_wlength;
+// }
 
 #if KVS_FULL_PERSISTENCE
 
-
+/**
+ * @brief 方案1：从带4字节长度头的RESP格式快照文件加载数据
+ *
+ * 读取格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+ */
 void load_kv_data() {
-    // 1. 以二进制只读模式打开文件
     FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "rb");
     if (file == NULL) {
-        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        printf("[Snapshot-Loader-方案1] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
         return;
     }
 
-    printf("[Snapshot-Loader] 正在从二进制快照 '%s' 恢复数据...\n", LOG_FILE_FULL_PERSISTENCE);
+    printf("[Snapshot-Loader-方案1] 正在从RESP格式快照（带长度头）'%s' 逐条恢复数据...\n", LOG_FILE_FULL_PERSISTENCE);
 
-    uint32_t net_total_len;
     int count = 0;
+    uint32_t net_kv_len;
 
-    // 2. 循环读取：先读取 4 字节的“总长度头”
-    while (fread(&net_total_len, sizeof(uint32_t), 1, file) == 1) {
-        
-        // 3. 解析该条记录的总长度 (Key + 空格 + 纯Value)
-        uint32_t total_len = ntohl(net_total_len);
-
-        // 4. 动态分配内存来读取这一整条记录
-        // 多给 1 字节位置存 '\0' 以防万一
-        char *load_buf = (char *)kvs_malloc(total_len + 1);
-        if (load_buf == NULL) {
-            printf("[Snapshot-Loader] 内存分配失败\n");
+    // 循环直到文件末尾
+    while (1) {
+        // 1. 读取4字节长度头
+        if (fread(&net_kv_len, 1, 4, file) != 4) {
+            // 读不到4字节，说明到达文件末尾
             break;
         }
 
-        // 5. 读取 total_len 字节的内容
-        if (fread(load_buf, 1, total_len, file) != total_len) {
-            printf("[Snapshot-Loader] 文件损坏，读取中断\n");
-            kvs_free(load_buf);
+        // 2. 解析这对KV的总长度（网络字节序转主机字节序）
+        uint32_t kv_pair_len = ntohl(net_kv_len);
+
+        if (kv_pair_len == 0 || kv_pair_len > 10485760) { // 最大10MB，防止异常
+            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无效的长度 %u。\n", kv_pair_len);
             break;
         }
-        load_buf[total_len] = '\0'; // 逻辑封底
 
-        // 6. 手动拆分 Key 和 Value
-        // 我们约定的格式是 [Key][空格][Value]，所以寻找第一个空格
-        char *space_ptr = NULL;
-        for (uint32_t i = 0; i < total_len; i++) {
-            if (load_buf[i] == ' ') {
-                space_ptr = &load_buf[i];
-                break;
-            }
+        // 3. 分配内存并读取完整的KV对数据
+        char* kv_pair_buf = (char*)kvs_malloc(kv_pair_len + 1);
+        if (kv_pair_buf == NULL) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 为KV对分配内存失败（需要 %u 字节）。\n", kv_pair_len);
+            break;
         }
 
-        if (space_ptr != NULL) {
-            // 原地截断，使 load_buf 变成 Key 字符串
-            *space_ptr = '\0';
-            
-            char *key = load_buf;
-            char *pure_value = space_ptr + 1;
-            
-            // 计算纯 Value 的长度 = 总长 - (Key长度 + 1个空格)
-            int key_len = (int)(space_ptr - load_buf);
-            int v_len = (int)(total_len - key_len - 1);
+        size_t n = fread(kv_pair_buf, 1, kv_pair_len, file);
+        if (n != kv_pair_len) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏，无法读取完整的KV对（期望 %u 字节，实际 %zu 字节）。\n", kv_pair_len, n);
+            kvs_free(kv_pair_buf);
+            break;
+        }
+        kv_pair_buf[kv_pair_len] = '\0'; // 安全补 \0
 
-            // 7. 调用 set 函数存入红黑树
-            // 注意：kvs_rbtree_set 内部会执行自己的 malloc 和 memcpy
-            int ret = kvs_rbtree_set(&global_rbtree, key, pure_value, v_len);
-            
-            if (ret == 0 || ret == 1) {
-                count++;
-            }
+        // 4. 从KV对数据中解析出Key和Value
+        char* key_ptr = kv_pair_buf;
+
+        // 4.1 解析Key的长度
+        int key_total_len = get_sub_string_totalLength(key_ptr);
+        if (key_total_len <= 0 || key_total_len > (int)kv_pair_len) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无法解析Key头。\n");
+            kvs_free(kv_pair_buf);
+            break;
         }
 
-        // 8. 释放当前条目的临时缓冲区
-        kvs_free(load_buf);
+        // 4.2 分配Key内存并复制
+        char* key = (char*)kvs_malloc(key_total_len + 1);
+        if (key == NULL) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 为Key分配内存失败。\n");
+            kvs_free(kv_pair_buf);
+            break;
+        }
+        memcpy(key, key_ptr, key_total_len);
+        key[key_total_len] = '\0';
+
+        // 4.3 解析Value（紧跟在Key后面）
+        char* value_ptr = key_ptr + key_total_len;
+        int remaining_len = (int)kv_pair_len - key_total_len;
+
+        if (remaining_len <= 0) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：Key后没有Value数据。\n");
+            kvs_free(kv_pair_buf);
+            kvs_free(key);
+            break;
+        }
+
+        int value_total_len = get_sub_string_totalLength(value_ptr);
+        if (value_total_len <= 0 || value_total_len != remaining_len) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无法解析Value头或长度不匹配（期望 %d，实际 %d）。\n", remaining_len, value_total_len);
+            kvs_free(kv_pair_buf);
+            kvs_free(key);
+            break;
+        }
+
+        // 4.4 分配Value内存并复制
+        char* value = (char*)kvs_malloc(value_total_len + 1);
+        if (value == NULL) {
+            fprintf(stderr, "[Snapshot-Loader-方案1] 为Value分配内存失败。\n");
+            kvs_free(kv_pair_buf);
+            kvs_free(key);
+            break;
+        }
+        memcpy(value, value_ptr, value_total_len);
+        value[value_total_len] = '\0';
+
+        // 5. 插入红黑树
+        int ret = kvs_rbtree_set(&global_rbtree, key, value, 0);
+        if (ret == 0) {
+            count++;
+        }
+
+        // 6. 释放临时内存，因为 set 函数已创建副本
+        kvs_free(kv_pair_buf);
+        kvs_free(key);
+        kvs_free(value);
     }
 
-    // 9. 关闭文件
     fclose(file);
-    printf("[Snapshot-Loader] 加载完毕，共从二进制快照恢复 %d 条记录。\n", count);
+    printf("[Snapshot-Loader-方案1] 加载完毕，共从RESP格式快照恢复 %d 条记录。\n", count);
 }
 
 #endif
@@ -880,39 +989,40 @@ void load_and_replay_commands() {
     printf("[Loader] 发现二进制历史日志，开始精准重放...\n");
 
     uint32_t net_len;
-    char* replay_response_ptr = NULL;
     int count = 0;
 
-    /* ✅ 修改部分：废弃 fgets，改用 fread 先读取 4 字节长度头 */
+    /* ✅ 修改部分：先读取4字节长度头，然后读取对应长度的命令内容 */
     while (fread(&net_len, 1, 4, file) == 4) {
-        // 解析内容长度
+        // 解析内容长度（网络字节序转主机字节序）
         uint32_t body_len = ntohl(net_len);
 
-        /* ✅ 修改部分：根据解析出的长度动态分配临时内存，构造完整包 [4B头 + Body] */
-        char* cmd_packet = (char*)malloc(body_len + 5); // +5 为了 split_token 补 \0 安全
-        if (!cmd_packet) break;
-
-        // 将头存回 buffer 起始位置
-        memcpy(cmd_packet, &net_len, 4);
-
-        // 精准读取 body_len 字节的内容到 buffer+4 的位置
-        size_t n = fread(cmd_packet + 4, 1, body_len, file);
-        if (n != body_len) {
-            printf("[Loader] 警告：读取指令内容不完整，日志可能损坏。\n");
-            free(cmd_packet);
+        /* ✅ 修改部分：根据解析出的长度动态分配内存，只存储命令内容（不包含4字节头） */
+        char* cmd_packet = (char*)kvs_malloc(body_len + 1); // +1 为了安全补 \0
+        if (!cmd_packet) {
+            printf("[Loader] 错误：内存分配失败。\n");
             break;
         }
 
-        /* ✅ 修改部分：调用协议函数重放。注意传入的是包含头的 buffer 和 body 长度 */
-        kvs_protocol(cmd_packet, (int)body_len, &replay_response_ptr);
-
-        // 清理重放产生的响应内存
-        if (replay_response_ptr) {
-            kvs_free(replay_response_ptr);
-            replay_response_ptr = NULL;
+        // 精准读取 body_len 字节的命令内容（不包含长度头）
+        size_t n = fread(cmd_packet, 1, body_len, file);
+        if (n != body_len) {
+            printf("[Loader] 警告：读取指令内容不完整（期望 %u 字节，实际 %zu 字节），日志可能损坏。\n", body_len, n);
+            kvs_free(cmd_packet);
+            break;
         }
-        free(cmd_packet);
-        count++;
+        cmd_packet[body_len] = '\0'; // 安全补 \0
+
+        /* ✅ 修改部分：直接调用协议函数重放完整的RESP命令 */
+        int ret = kvs_protocol(cmd_packet, (int)body_len, NULL);
+
+        kvs_free(cmd_packet);
+
+        if (ret == -1) {
+            printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
+            // 继续处理下一条命令，不退出
+        } else {
+            count++;
+        }
     }
 
     fclose(file);
@@ -920,6 +1030,22 @@ void load_and_replay_commands() {
 }
 
 int init_kvengine(void) {
+    // 创建日志文件（如果不存在）
+    FILE* log_file = fopen(LOG_FILE, "a");
+    if (log_file == NULL) {
+        fprintf(stderr, "[Init] 警告：无法创建增量持久化日志文件 '%s'\n", LOG_FILE);
+    } else {
+        fclose(log_file);
+        printf("[Init] 增量持久化日志文件 '%s' 已就绪\n", LOG_FILE);
+    }
+
+    FILE* full_persistence_file = fopen(LOG_FILE_FULL_PERSISTENCE, "a");
+    if (full_persistence_file == NULL) {
+        fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", LOG_FILE_FULL_PERSISTENCE);
+    } else {
+        fclose(full_persistence_file);
+        printf("[Init] 全量持久化日志文件 '%s' 已就绪\n", LOG_FILE_FULL_PERSISTENCE);
+    }
 
 #if ENABLE_ARRAY
     memset(&global_array, 0, sizeof(kvs_array_t));
@@ -936,8 +1062,6 @@ int init_kvengine(void) {
     kvs_hash_create(&global_hash);
 #endif
 
-    msg_buffer.msgs = (char*)kvs_malloc(MAX_MSG_BUFFER_LENGTH);
-    msg_buffer.mLength = 0;
     return 0;
 }
 
@@ -953,9 +1077,6 @@ void dest_kvengine(void) {
 #if ENABLE_HASH
     kvs_hash_destory(&global_hash);
 #endif
-
-    kvs_free(msg_buffer.msgs);
-    msg_buffer.mLength = 0;
 }
 
 int main(int argc, char* argv[]) {
@@ -968,9 +1089,9 @@ int main(int argc, char* argv[]) {
 
     init_kvengine();
 
-    // load_and_replay_commands();
+    load_and_replay_commands();
 
-    load_kv_data();
+    // load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     // reactor_start(port, kvs_protocol);

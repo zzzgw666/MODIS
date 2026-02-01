@@ -197,21 +197,20 @@ void load_kv_data();
 #endif
 
 
-void flush_buffer_to_file(msg_buffer_t *msg_buffer);
+void flush_buffer_to_file(char *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
 int kvs_protocol_batch_wrapper(char* msg, int length, char** response);
 void load_and_replay_commands();
 
 void *kvs_malloc(size_t size);
 void kvs_free(void *ptr);
+int kvs_strcmp(char *a, char *b);
+char* kvs_sub_cmd_copy(char* subString);
 
-
-
-#if ENABLE_LONG_MESSAGE
-
-
-#endif
-
+int get_sub_string_totalLength(char* string_head);
+int get_sub_cmd(char** sub_cmd_head, int* sub_cmd_length);
+int get_cmd_subString_count(char** cmd_head);
+int get_length_of_cmd(char* cmd_head);
 
 
 

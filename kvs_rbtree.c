@@ -1,147 +1,140 @@
 
 
-
+#include "kvstore.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include"kvstore.h"
 
-
-
-rbtree_node *rbtree_mini(rbtree *T, rbtree_node *x) {
-	while (x->left != T->nil) {
-		x = x->left;
-	}
-	return x;
+rbtree_node* rbtree_mini(rbtree* T, rbtree_node* x) {
+    while (x->left != T->nil) {
+        x = x->left;
+    }
+    return x;
 }
 
-rbtree_node *rbtree_maxi(rbtree *T, rbtree_node *x) {
-	while (x->right != T->nil) {
-		x = x->right;
-	}
-	return x;
+rbtree_node* rbtree_maxi(rbtree* T, rbtree_node* x) {
+    while (x->right != T->nil) {
+        x = x->right;
+    }
+    return x;
 }
 
-rbtree_node *rbtree_successor(rbtree *T, rbtree_node *x) {
-	rbtree_node *y = x->parent;
+rbtree_node* rbtree_successor(rbtree* T, rbtree_node* x) {
+    rbtree_node* y = x->parent;
 
-	if (x->right != T->nil) {
-		return rbtree_mini(T, x->right);
-	}
+    if (x->right != T->nil) {
+        return rbtree_mini(T, x->right);
+    }
 
-	while ((y != T->nil) && (x == y->right)) {
-		x = y;
-		y = y->parent;
-	}
-	return y;
+    while ((y != T->nil) && (x == y->right)) {
+        x = y;
+        y = y->parent;
+    }
+    return y;
 }
 
+void rbtree_left_rotate(rbtree* T, rbtree_node* x) {
 
-void rbtree_left_rotate(rbtree *T, rbtree_node *x) {
+    rbtree_node* y = x->right; // x  --> y  ,  y --> x,   right --> left,  left --> right
 
-	rbtree_node *y = x->right;  // x  --> y  ,  y --> x,   right --> left,  left --> right
+    x->right = y->left;      // 1 1
+    if (y->left != T->nil) { // 1 2
+        y->left->parent = x;
+    }
 
-	x->right = y->left; //1 1
-	if (y->left != T->nil) { //1 2
-		y->left->parent = x;
-	}
+    y->parent = x->parent;     // 1 3
+    if (x->parent == T->nil) { // 1 4
+        T->root = y;
+    } else if (x == x->parent->left) {
+        x->parent->left = y;
+    } else {
+        x->parent->right = y;
+    }
 
-	y->parent = x->parent; //1 3
-	if (x->parent == T->nil) { //1 4
-		T->root = y;
-	} else if (x == x->parent->left) {
-		x->parent->left = y;
-	} else {
-		x->parent->right = y;
-	}
-
-	y->left = x; //1 5
-	x->parent = y; //1 6
+    y->left = x;   // 1 5
+    x->parent = y; // 1 6
 }
 
+void rbtree_right_rotate(rbtree* T, rbtree_node* y) {
 
-void rbtree_right_rotate(rbtree *T, rbtree_node *y) {
+    rbtree_node* x = y->left;
 
-	rbtree_node *x = y->left;
+    y->left = x->right;
+    if (x->right != T->nil) {
+        x->right->parent = y;
+    }
 
-	y->left = x->right;
-	if (x->right != T->nil) {
-		x->right->parent = y;
-	}
+    x->parent = y->parent;
+    if (y->parent == T->nil) {
+        T->root = x;
+    } else if (y == y->parent->right) {
+        y->parent->right = x;
+    } else {
+        y->parent->left = x;
+    }
 
-	x->parent = y->parent;
-	if (y->parent == T->nil) {
-		T->root = x;
-	} else if (y == y->parent->right) {
-		y->parent->right = x;
-	} else {
-		y->parent->left = x;
-	}
-
-	x->right = y;
-	y->parent = x;
+    x->right = y;
+    y->parent = x;
 }
 
-void rbtree_insert_fixup(rbtree *T, rbtree_node *z) {
+void rbtree_insert_fixup(rbtree* T, rbtree_node* z) {
 
-	while (z->parent->color == RED) { //z ---> RED
-		if (z->parent == z->parent->parent->left) {
-			rbtree_node *y = z->parent->parent->right;
-			if (y->color == RED) {
-				z->parent->color = BLACK;
-				y->color = BLACK;
-				z->parent->parent->color = RED;
+    while (z->parent->color == RED) { // z ---> RED
+        if (z->parent == z->parent->parent->left) {
+            rbtree_node* y = z->parent->parent->right;
+            if (y->color == RED) {
+                z->parent->color = BLACK;
+                y->color = BLACK;
+                z->parent->parent->color = RED;
 
-				z = z->parent->parent; //z --> RED
-			} else {
+                z = z->parent->parent; // z --> RED
+            } else {
 
-				if (z == z->parent->right) {
-					z = z->parent;
-					rbtree_left_rotate(T, z);
-				}
+                if (z == z->parent->right) {
+                    z = z->parent;
+                    rbtree_left_rotate(T, z);
+                }
 
-				z->parent->color = BLACK;
-				z->parent->parent->color = RED;
-				rbtree_right_rotate(T, z->parent->parent);
-			}
-		}else {
-			rbtree_node *y = z->parent->parent->left;
-			if (y->color == RED) {
-				z->parent->color = BLACK;
-				y->color = BLACK;
-				z->parent->parent->color = RED;
+                z->parent->color = BLACK;
+                z->parent->parent->color = RED;
+                rbtree_right_rotate(T, z->parent->parent);
+            }
+        } else {
+            rbtree_node* y = z->parent->parent->left;
+            if (y->color == RED) {
+                z->parent->color = BLACK;
+                y->color = BLACK;
+                z->parent->parent->color = RED;
 
-				z = z->parent->parent; //z --> RED
-			} else {
-				if (z == z->parent->left) {
-					z = z->parent;
-					rbtree_right_rotate(T, z);
-				}
+                z = z->parent->parent; // z --> RED
+            } else {
+                if (z == z->parent->left) {
+                    z = z->parent;
+                    rbtree_right_rotate(T, z);
+                }
 
-				z->parent->color = BLACK;
-				z->parent->parent->color = RED;
-				rbtree_left_rotate(T, z->parent->parent);
-			}
-		}
-		
-	}
+                z->parent->color = BLACK;
+                z->parent->parent->color = RED;
+                rbtree_left_rotate(T, z->parent->parent);
+            }
+        }
+    }
 
-	T->root->color = BLACK;
+    T->root->color = BLACK;
 }
 
+void rbtree_insert(rbtree* T, rbtree_node* z) {
 
-void rbtree_insert(rbtree *T, rbtree_node *z) {
+    rbtree_node* y = T->nil;
+    rbtree_node* x = T->root;
 
-	rbtree_node *y = T->nil;
-	rbtree_node *x = T->root;
-
-	while (x != T->nil) {
-		y = x;
+    while (x != T->nil) {
+        y = x;
 
 #if ENABLE_KEY_CHAR
-        if (strcmp(z->key, x->key) < 0) {
+        if (kvs_strcmp(z->key, x->key) < 0) {
             x = x->left;
-        } else if (strcmp(z->key, x->key) > 0) {
+        } else if (kvs_strcmp(z->key, x->key) > 0) {
             x = x->right;
         } else { // Exist
             return;
@@ -163,7 +156,7 @@ void rbtree_insert(rbtree *T, rbtree_node *z) {
         T->root = z;
 
 #if ENABLE_KEY_CHAR
-    } else if (strcmp(z->key, y->key) < 0) {
+    } else if (kvs_strcmp(z->key, y->key) < 0) {
 #else
     } else if (z->key < y->key) {
 #endif
@@ -179,7 +172,7 @@ void rbtree_insert(rbtree *T, rbtree_node *z) {
     rbtree_insert_fixup(T, z);
 }
 
-void rbtree_delete_fixup(rbtree * T, rbtree_node * x) {
+void rbtree_delete_fixup(rbtree* T, rbtree_node* x) {
 
     while ((x != T->root) && (x->color == BLACK)) {
         if (x == x->parent->left) {
@@ -304,9 +297,9 @@ rbtree_node* rbtree_search(rbtree* T, KEY_TYPE key) {
 
 #if ENABLE_KEY_CHAR
 
-        if (strcmp(key, node->key) < 0) {
+        if (kvs_strcmp(key, node->key) < 0) {
             node = node->left;
-        } else if (strcmp(key, node->key) > 0) {
+        } else if (kvs_strcmp(key, node->key) > 0) {
             node = node->right;
         } else {
             return node;
@@ -324,8 +317,6 @@ rbtree_node* rbtree_search(rbtree* T, KEY_TYPE key) {
     return T->nil;
 }
 
-
-
 #if KVS_FULL_PERSISTENCE
 
 void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collection) {
@@ -337,7 +328,6 @@ void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collec
         // kvs_pair->key = (char*)malloc(sizeof(node->key));
         // memset(kvs_pair->key,0,sizeof(sizeof(node->key)));
 
-
         // kvs_pair->value = (char*)malloc(sizeof(node->value));
         // memset(kvs_pair->value,0,sizeof(sizeof(node->value)));
 
@@ -346,7 +336,7 @@ void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collec
 
         kvs_pair->next = kvs_collection->table;
         kvs_collection->table = kvs_pair;
-
+        kvs_collection->count++;
         rbtree_traversal(T, node->right, kvs_collection);
     }
 }
@@ -367,7 +357,6 @@ void rbtree_traversal(rbtree* T, rbtree_node* node) {
 }
 
 #endif
-
 
 #if 0
 int main() {
@@ -460,37 +449,36 @@ int main() {
 }
 #endif
 
-
 typedef struct _rbtree kvs_rbtree_t;
 
 kvs_rbtree_t global_rbtree;
 
+int kvs_rbtree_create(kvs_rbtree_t* inst) {
 
-int kvs_rbtree_create(kvs_rbtree_t *inst){
-
-	if(inst == NULL) return 1;
+    if (inst == NULL)
+        return 1;
     inst->nil = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
     inst->nil->color = BLACK;
     inst->root = inst->nil;
-	return 0;
+    return 0;
 }
 
-void kvs_rbtree_destory(kvs_rbtree_t *inst){
-	if(inst == NULL) return;
-	rbtree_node *node = NULL;
-	while(!(node = inst->root)){
+void kvs_rbtree_destory(kvs_rbtree_t* inst) {
+    if (inst == NULL)
+        return;
+    rbtree_node* node = NULL;
+    while (!(node = inst->root)) {
         rbtree_node* mini = rbtree_mini(inst, node);
 
         rbtree_node* cur = rbtree_delete(inst, mini);
         kvs_free(cur);
     }
-	kvs_free(inst->nil);
+    kvs_free(inst->nil);
 }
 
-
-
-int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length) {
-    if (inst == NULL || key == NULL || value == NULL) return -1;
+int kvs_rbtree_set(kvs_rbtree_t* inst, char* key, char* value, int value_length) {
+    if (inst == NULL || key == NULL || value == NULL)
+        return -1;
 
     rbtree_node* node = rbtree_search(inst, key);
     if (node != inst->nil) {
@@ -500,55 +488,19 @@ int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length)
     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
 
     // 1. 存储 Key
-    node->key = kvs_malloc(strlen(key) + 1);
-    strcpy(node->key, key);
+    node->key = kvs_sub_cmd_copy(key);
 
     // 2. 存储 Value：申请空间 = 4字节头 + 实际内容长度
-    node->value = kvs_malloc(value_length + 4);
-    if (!node->value) return -2;
+    node->value = kvs_sub_cmd_copy(value);
 
-    // 3. 将长度转为大端序存入前4字节
-    uint32_t net_len = htonl((uint32_t)value_length);
-    memcpy(node->value, &net_len, 4);
-
-    // 4. 将实际内容拷贝到 4 字节之后的位置
-    memcpy((char*)node->value + 4, value, value_length);
+    if (!node->value || !node->key)
+        return -2;
 
     rbtree_insert(inst, node);
     return 0;
 }
 
-
-// int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length){
-
-// 	if(inst == NULL || key == NULL || value == NULL) return -1;
-
-//     rbtree_node* node = rbtree_search(inst, key);
-
-//     if (node != inst->nil) {
-//         // printf("!!!!\n");
-//         return 1; // 1 表示存在 
-//     }
-
-//     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
-
-//     node->key = kvs_malloc(strlen(key) + 1);
-// 	if(!node->key) return -2;
-//     memset(node->key, 0, strlen(key) + 1);
-//     strcpy(node->key, key);
-
-//     node->value = kvs_malloc(strlen(value) + 1);
-// 	if(!node->value) return -2;
-
-//     memset(node->value, 0, strlen(value) + 1);
-//     memcpy(node->value, value, strlen(value) + 1); // 用 memcpy 替代 strcpy
-//     // strcpy(node->value, value);
-
-//     rbtree_insert(inst, node);
-// 	return 0;
-// }
-
-char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key){
+char* kvs_rbtree_get(kvs_rbtree_t* inst, char* key) {
     if (!inst || !key)
         return NULL;
 
@@ -556,13 +508,13 @@ char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key){
 
     /* ✅ 必须加这个判断：如果找到的是哨兵节点，说明 Key 不存在 */
     if (node == inst->nil) {
-        return NULL; 
+        return NULL;
     }
 
-    /* 只有确定节点存在，才能放心地进行指针偏移 */
-    return (char*)node->value + 4;
+    return (char*)node->value;
 }
-int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
+
+int kvs_rbtree_del(kvs_rbtree_t* inst, char* key) {
     if (!inst || !key)
         return -1;
 
@@ -572,7 +524,7 @@ int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
         // 如果返回的是哨兵节点，说明没有找到
         return 1; // 1 表示不存在
     }
-    
+
     rbtree_node* cur = rbtree_delete(inst, node);
     kvs_free(cur->key);
     kvs_free(cur->value);
@@ -580,112 +532,100 @@ int kvs_rbtree_del(kvs_rbtree_t *inst, char *key){
     return 0;
 }
 
-
-
-int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value, int value_length) {
+int kvs_rbtree_mod(kvs_rbtree_t* inst, char* key, char* value, int value_length) {
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
-	
-	rbtree_node *node = rbtree_search(inst, key);
-
+    rbtree_node* node = rbtree_search(inst, key);
     if (node == inst->nil) {
         // 如果没有找到对应的 key
-        return 1; 
+        return 1;
     }
 
-    // 1. 释放原有的 Value 内存（原本存的也是带头的格式，直接释放即可）
     kvs_free(node->value);
-
-    // 2. 重新申请空间：4字节头 + 实际内容长度
-    node->value = kvs_malloc(value_length + 4);
-    if (node->value == NULL) return -2;
-
-    // 3. 将长度转为大端序存入前4字节
-    uint32_t net_len = htonl((uint32_t)value_length);
-    memcpy(node->value, &net_len, 4);
-
-    // 4. 将实际内容拷贝到 4 字节偏移之后的位置
-    // 不再使用 strlen，确保二进制安全
-    memcpy((char*)node->value + 4, value, value_length);
-
+    node->value = kvs_sub_cmd_copy(value);
     return 0;
 }
 
-
-int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key){
+int kvs_rbtree_exsit(kvs_rbtree_t* inst, char* key) {
     if (!inst || !key)
         return -1;
 
-	rbtree_node *node = rbtree_search(inst, key);
-	if (node == inst->nil) {
+    rbtree_node* node = rbtree_search(inst, key);
+    if (node == inst->nil) {
         // 如果返回的是哨兵节点，说明没有找到
         return 1; // 1 表示不存在 (Not Found)
     }
-	return 0;
+    return 0;
 }
-
 
 #if KVS_FULL_PERSISTENCE
 
-
+/**
+ * @brief 方案1：将红黑树中的所有节点以RESP格式写入持久化文件，每对KV前加4字节长度头
+ *
+ * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+ * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
+ */
 int kvs_rbtree_load_in_file(rbtree* T) {
-    // "ab" 代表二进制追加模式。如果文件不存在则创建，存在则在末尾追加。
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "ab");
+    // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
     if (file == NULL) {
         perror("无法打开或创建全量持久化文件");
         return -1;
     }
 
+    // 临时容器，用于在遍历时收集节点
     kvs_collection_t collection;
     memset(&collection, 0, sizeof(kvs_collection_t));
 
-    // 遍历红黑树，将节点先存入临时链表
+    // 1. 遍历红黑树，将所有节点指针存入一个临时链表
     rbtree_traversal(T, T->root, &collection);
 
-    printf("[Snapshot] 开始将数据以二进制紧凑格式写入到 %s ...\n", LOG_FILE_FULL_PERSISTENCE);
+    // printf("[Snapshot-方案1] 开始将 %d 条记录以RESP格式（带长度头）写入到 %s ...\n", collection.count, LOG_FILE_FULL_PERSISTENCE);
 
     kvs_pair_t* current = collection.table;
-    int count = 0;
+    int write_count = 0;
+
     while (current != NULL) {
-        // 1. 获取纯 Value 的长度
-        // 注意：根据之前的设计，current->value 的前4字节是网络序的长度
-        uint32_t net_pure_v_len;
-        memcpy(&net_pure_v_len, current->value, 4);
-        uint32_t pure_v_len = ntohl(net_pure_v_len);
+        // 2. 获取 Key 和 Value 的完整长度
+        int key_total_len = get_sub_string_totalLength(current->key);
+        int value_total_len = get_sub_string_totalLength(current->value);
 
-        // 2. 获取 Key 的长度
-        uint32_t k_len = (uint32_t)strlen(current->key);
+        // 安全检查
+        if (key_total_len <= 0 || value_total_len <= 0) {
+            fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
+            current = current->next;
+            continue;
+        }
 
-        // 3. 计算这一条的总 Body 长度 = Key长 + 1(空格) + 纯Value长
-        uint32_t total_body_len = k_len + 1 + pure_v_len;
-        uint32_t net_total_len = htonl(total_body_len);
+        // 3. 计算这对KV的总长度（不包括4字节头）
+        uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
 
-        // 4. 写入 4 字节总长度头
-        fwrite(&net_total_len, sizeof(uint32_t), 1, file);
+        // 4. 写入4字节长度头（网络字节序）
+        uint32_t net_kv_len = htonl(kv_pair_len);
+        fwrite(&net_kv_len, 1, 4, file);
 
-        // 5. 写入 Key 内容
-        fwrite(current->key, 1, k_len, file);
+        // 5. 将 Key 的完整RESP字符串写入文件
+        fwrite(current->key, 1, key_total_len, file);
 
-        // 6. 写入分隔空格
-        char space = ' ';
-        fwrite(&space, 1, 1, file);
+        // 6. 紧接着，将 Value 的完整RESP字符串写入文件
+        fwrite(current->value, 1, value_total_len, file);
 
-        // 7. 写入纯 Value 内容 (跳过 current->value 里的前4字节长度)
-        fwrite((char*)current->value + 4, 1, pure_v_len, file);
-
-        // 清理链表节点
-        kvs_pair_t* current_tmp = current;
+        write_count++;
         current = current->next;
-        // 注意：由于 current->key 和 value 指向的是树节点，这里只释放容器节点
-        kvs_free(current_tmp);
+    }
 
-        count++;
+    // 7. 释放临时链表容器（但不释放key/value本身，因为它们属于树）
+    kvs_pair_t* cleanup_node = collection.table;
+    while (cleanup_node != NULL) {
+        kvs_pair_t* temp = cleanup_node;
+        cleanup_node = cleanup_node->next;
+        kvs_free(temp);
     }
 
     fclose(file);
-    printf("[Snapshot] 全量持久化完成，共追加写入 %d 条记录到 %s。\n", count, LOG_FILE_FULL_PERSISTENCE);
+    // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
     return 0;
 }
-
 
 #endif
