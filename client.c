@@ -13,6 +13,7 @@
 #define MAX_CMD_LEN         256
 #define MAX_KEY_LEN         128
 #define MAX_VALUE_LEN       1024
+#define RESPONSE_OUTPUT_FILE "last_response.txt"  // 响应输出文件
 
 /* ========================================= */
 
@@ -93,81 +94,160 @@ int build_resp_command(char *buf, const char *cmd, const char *key, const char *
 }
 
 // 解析RESP块字符串：$<length>\r\n<content>\r\n
-// 返回解析出的内容长度，content_buf 存储内容
-int parse_resp_bulk_string(const char *buf, int buf_len, char *content_buf, int content_buf_size, int *consumed) {
-    if (buf_len < 4 || buf[0] != '$') {
+// 返回解析出的内容长度，通过指针更新 current_respp 和 remaining
+int parse_resp_bulk_string(char** current_respp, int* remaining, int res_count) {
+    char* current_resp = *current_respp;
+
+    if ((*remaining) < 4 || current_resp[0] != '$') {
         return -1;
+    }
+
+    // 跳过 '$'
+    current_resp++;
+    (*remaining)--;
+
+    // 解析长度数字
+    int length = 0;
+    while ((*remaining) > 0 && *current_resp >= '0' && *current_resp <= '9') {
+        length = length * 10 + (*current_resp - '0');
+        current_resp++;
+        (*remaining)--;
+    }
+
+    // 跳过 \r\n
+    if ((*remaining) < 2 || *current_resp != '\r' || *(current_resp + 1) != '\n') {
+        return -1;
+    }
+    current_resp += 2;
+    (*remaining) -= 2;
+
+    // 检查是否有足够的内容
+    if ((*remaining) < length + 2) {
+        return -1;
+    }
+
+    // 打印或保存内容
+    if (length < MAX_VALUE_LEN) {
+        printf("[响应 %d]: [%.*s]\n", res_count, length, current_resp);
+    } else {
+        char output_str[64];
+        sprintf(output_str, "response_%d.txt", res_count);
+
+        FILE* output_file = fopen(output_str, "wb");
+        if (output_file == NULL) {
+            perror("fopen failed");
+            return -1;
+        }
+
+        size_t write_len = fwrite(current_resp, 1, length, output_file);
+        if (write_len != (size_t)length) {
+            perror("fwrite failed");
+            fclose(output_file);
+            return -1;
+        }
+        printf("[响应 %d]: 长度超过 %d，成功写入 %zu 字节到文件 %s\n", 
+               res_count, MAX_VALUE_LEN, write_len, output_str);
+        fclose(output_file);
+    }
+
+    // ✅ 修复：移动指针，而不是修改指针指向的值
+    current_resp += length + 2;
+    (*remaining) -= (length + 2);
+    
+    // 更新外部指针
+    *current_respp = current_resp;
+
+    return length;
+}
+
+// ✅ 提取最后一个 RESP 块字符串的纯净内容（去掉 $<length>\r\n 和结尾的 \r\n）
+char* extract_last_content(const char *resp_buf, uint32_t resp_len, int *content_len) {
+    if (resp_buf == NULL || resp_len == 0) {
+        *content_len = 0;
+        return NULL;
+    }
+    
+    // 从后往前查找最后一个 '$'
+    const char *last_dollar = NULL;
+    for (int i = resp_len - 1; i >= 0; i--) {
+        if (resp_buf[i] == '$') {
+            last_dollar = resp_buf + i;
+            break;
+        }
+    }
+    
+    if (last_dollar == NULL) {
+        *content_len = 0;
+        return NULL;
+    }
+    
+    // 手动解析最后一个 RESP 块字符串
+    if (resp_len - (last_dollar - resp_buf) < 4 || last_dollar[0] != '$') {
+        *content_len = 0;
+        return NULL;
     }
     
     // 跳过 '$'
-    const char *p = buf + 1;
+    const char *p = last_dollar + 1;
     int length = 0;
     
     // 解析长度数字
-    while (p < buf + buf_len && *p >= '0' && *p <= '9') {
+    while (p < resp_buf + resp_len && *p >= '0' && *p <= '9') {
         length = length * 10 + (*p - '0');
         p++;
     }
     
     // 跳过 \r\n
-    if (p + 1 >= buf + buf_len || *p != '\r' || *(p + 1) != '\n') {
-        return -1;
+    if (p + 1 >= resp_buf + resp_len || *p != '\r' || *(p + 1) != '\n') {
+        *content_len = 0;
+        return NULL;
     }
     p += 2;
     
-    // 检查缓冲区是否足够
-    if (length > content_buf_size - 1) {
-        return -1;
-    }
-    
     // 检查是否有足够的内容
-    if (p + length + 2 > buf + buf_len) {
-        return -1;
+    if (p + length + 2 > resp_buf + resp_len) {
+        *content_len = 0;
+        return NULL;
     }
     
-    // 复制内容
-    memcpy(content_buf, p, length);
-    content_buf[length] = '\0';
+    // 分配内存并复制纯净内容（不含 RESP 格式）
+    char *result = (char*)malloc(length);
+    if (result) {
+        memcpy(result, p, length);
+        *content_len = length;
+        return result;
+    }
     
-    // 计算消耗的字节数：$ + 数字长度 + \r\n + 内容长度 + \r\n
-    int len_str_len = (int)(p - buf - 3);  // p现在指向内容开始，减去 $、\r\n
-    *consumed = 1 + len_str_len + 2 + length + 2;
-    
-    return length;
+    *content_len = 0;
+    return NULL;
 }
 
 // 解析响应：查找所有块字符串并提取内容
-void parse_and_print_response(const char *resp_buf, uint32_t resp_len) {
+void parse_and_print_response(char *resp_buf, uint32_t resp_len) {
     printf("\n[响应解析] 总长度: %u 字节\n", resp_len);
     printf("========================================\n");
     
-    const char *p = resp_buf;
-    uint32_t remaining = resp_len;
+    char *current_resp = resp_buf;
+    int remaining = resp_len;
     int response_count = 0;
     
     while (remaining > 0) {
         // 查找块字符串开始标记 '$'
-        while (remaining > 0 && *p != '$') {
-            p++;
+        while (remaining > 0 && *current_resp != '$') {
+            current_resp++;
             remaining--;
         }
         
         if (remaining == 0) break;
         
-        // 解析块字符串
-        char content[4096];
-        int consumed = 0;
-        int content_len = parse_resp_bulk_string(p, remaining, content, sizeof(content), &consumed);
+        // 解析块字符串（函数内部会更新 current_resp 和 remaining）
+        int content_len = parse_resp_bulk_string(&current_resp, &remaining, response_count);
         
         if (content_len > 0) {
             response_count++;
-            printf("[响应 %d] %s\n", response_count, content);
-            
-            p += consumed;
-            remaining -= consumed;
         } else {
             // 解析失败，跳过当前字符继续
-            p++;
+            current_resp++;
             remaining--;
         }
     }
@@ -341,6 +421,26 @@ int main() {
                 
                 if (received == resp_len) {
                     resp_buf[resp_len] = '\0';
+                    
+                    // ✅ 提取最后一个 RESP 块字符串的纯净内容并保存到文件
+                    int last_content_len = 0;
+                    char *last_content = extract_last_content(resp_buf, resp_len, &last_content_len);
+                    
+                    if (last_content && last_content_len > 0) {
+                        FILE *output_file = fopen(RESPONSE_OUTPUT_FILE, "wb"); // 使用 wb 覆盖写入
+                        if (output_file) {
+                            fwrite(last_content, 1, last_content_len, output_file);
+                            fclose(output_file);
+                            printf("[保存] 最后一个响应内容已保存到: %s (%d 字节)\n", 
+                                   RESPONSE_OUTPUT_FILE, last_content_len);
+                        } else {
+                            printf("[警告] 无法保存响应到文件: %s\n", RESPONSE_OUTPUT_FILE);
+                        }
+                        free(last_content);
+                    } else {
+                        printf("[警告] 无法提取响应内容\n");
+                    }
+                    
                     // 解析并打印响应内容
                     parse_and_print_response(resp_buf, resp_len);
                 } else {

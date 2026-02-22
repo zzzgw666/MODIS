@@ -10,8 +10,6 @@
 /* ================== 配置宏定义 ================== */
 #define SERVER_IP           "127.0.0.1"
 #define SERVER_PORT         2000
-#define COMMAND_COUNT       1000      // 控制命令条数
-#define SEND_MODE           MODE_RGET // 控制发送模式
 
 // 发送模式定义
 #define MODE_RSET           1
@@ -22,6 +20,8 @@
 
 // 响应输出文件
 #define RESPONSE_OUTPUT_FILE "client_responses.txt"
+// 发送数据输出文件
+#define SEND_OUTPUT_FILE    "client_sent_data.txt"
 
 /* ========================================= */
 
@@ -36,6 +36,17 @@ void send_all(int sockfd, const char *buf, uint32_t len) {
         }
         total_sent += n;
     }
+}
+
+// 可靠发送并保存到文件
+void send_all_and_save(int sockfd, const char *buf, uint32_t len, FILE *send_file) {
+    // 先保存到文件
+    if (send_file) {
+        fwrite(buf, 1, len, send_file);
+        fflush(send_file);  // 确保立即写入磁盘
+    }
+    // 再发送
+    send_all(sockfd, buf, len);
 }
 
 // 构建RESP格式的块字符串：$<length>\r\n<content>\r\n
@@ -168,7 +179,8 @@ void parse_and_save_response(const char *resp_buf, uint32_t resp_len, FILE *outp
             response_count++;
             // 写入文件，每个响应一行
             fprintf(output_file, "%s\n", content);
-            printf("[响应 %d] %s\n", response_count, content);
+
+            // printf("[响应 %d] %s\n", response_count, content);
             
             p += consumed;
             remaining -= consumed;
@@ -194,11 +206,85 @@ const char* get_mode_name(int mode) {
     }
 }
 
-int main() {
+// 打印使用帮助
+void print_usage(const char* prog_name) {
+    printf("用法: %s [选项]\n", prog_name);
+    printf("\n");
+    printf("选项:\n");
+    printf("  -m, --mode MODE     发送模式: RSET, RGET, RMOD, RDEL, REXIST (默认: RSET)\n");
+    printf("  -c, --count COUNT   命令条数 (默认: 100000)\n");
+    printf("  -h, --help          显示此帮助信息\n");
+    printf("\n");
+    printf("示例:\n");
+    printf("  %s -m RSET -c 1000     # 发送 1000 条 RSET 命令\n", prog_name);
+    printf("  %s -m RGET -c 5000     # 发送 5000 条 RGET 命令\n", prog_name);
+    printf("  %s --mode RMOD --count 2000  # 发送 2000 条 RMOD 命令\n", prog_name);
+}
+
+// 解析模式字符串
+int parse_mode(const char* mode_str) {
+    if (strcmp(mode_str, "RSET") == 0 || strcmp(mode_str, "rset") == 0) {
+        return MODE_RSET;
+    } else if (strcmp(mode_str, "RGET") == 0 || strcmp(mode_str, "rget") == 0) {
+        return MODE_RGET;
+    } else if (strcmp(mode_str, "RMOD") == 0 || strcmp(mode_str, "rmod") == 0) {
+        return MODE_RMOD;
+    } else if (strcmp(mode_str, "RDEL") == 0 || strcmp(mode_str, "rdel") == 0) {
+        return MODE_RDEL;
+    } else if (strcmp(mode_str, "REXIST") == 0 || strcmp(mode_str, "rexist") == 0) {
+        return MODE_REXIST;
+    }
+    return -1;
+}
+
+int main(int argc, char** argv) {
+    // 默认值
+    int send_mode = MODE_RSET;
+    int command_count = 100000;
+    
+    // ============================================================================
+    // 解析命令行参数
+    // ============================================================================
+    for (int i = 1; i < argc; i++) {
+        if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            print_usage(argv[0]);
+            return 0;
+        } else if (strcmp(argv[i], "-m") == 0 || strcmp(argv[i], "--mode") == 0) {
+            if (i + 1 < argc) {
+                int mode = parse_mode(argv[i + 1]);
+                if (mode < 0) {
+                    fprintf(stderr, "错误：无效的模式 '%s'，支持的模式: RSET, RGET, RMOD, RDEL, REXIST\n", argv[i + 1]);
+                    return 1;
+                }
+                send_mode = mode;
+                i++;  // 跳过下一个参数（模式值）
+            } else {
+                fprintf(stderr, "错误：%s 选项需要指定模式\n", argv[i]);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--count") == 0) {
+            if (i + 1 < argc) {
+                command_count = atoi(argv[i + 1]);
+                if (command_count <= 0) {
+                    fprintf(stderr, "错误：命令条数必须大于 0\n");
+                    return 1;
+                }
+                i++;  // 跳过下一个参数（条数值）
+            } else {
+                fprintf(stderr, "错误：%s 选项需要指定命令条数\n", argv[i]);
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "错误：未知选项 '%s'\n", argv[i]);
+            fprintf(stderr, "使用 -h 或 --help 查看帮助信息\n");
+            return 1;
+        }
+    }
+    
     printf("========================================\n");
     printf("[Client] 批量测试客户端\n");
-    printf("模式: %s\n", get_mode_name(SEND_MODE));
-    printf("命令条数: %d\n", COMMAND_COUNT);
+    printf("模式: %s\n", get_mode_name(send_mode));
+    printf("命令条数: %d\n", command_count);
     printf("========================================\n\n");
     
     // 创建socket
@@ -233,13 +319,24 @@ int main() {
         close(sockfd);
         return -1;
     }
-    printf("[Client] 响应将保存到: %s\n\n", RESPONSE_OUTPUT_FILE);
+    printf("[Client] 响应将保存到: %s\n", RESPONSE_OUTPUT_FILE);
+    
+    // ✅ 新增：打开发送数据输出文件（覆盖模式，二进制写入）
+    FILE *send_file = fopen(SEND_OUTPUT_FILE, "wb");
+    if (send_file == NULL) {
+        perror("[Error] 无法创建发送数据输出文件");
+        fclose(output_file);
+        close(sockfd);
+        return -1;
+    }
+    printf("[Client] 发送数据将保存到: %s\n\n", SEND_OUTPUT_FILE);
     
     // 分配缓冲区（每条命令最多约2KB，预留足够空间）
-    char *big_buf = (char*)malloc(COMMAND_COUNT * 2048 + 4);
+    char *big_buf = (char*)malloc(command_count * 2048 + 4);
     if (!big_buf) {
         printf("[Error] 内存分配失败\n");
         fclose(output_file);
+        fclose(send_file);
         close(sockfd);
         return -1;
     }
@@ -248,9 +345,9 @@ int main() {
     uint32_t offset = 4;
     
     // 根据模式构建命令
-    printf("[构建命令] 开始构建 %d 条 %s 命令...\n", COMMAND_COUNT, get_mode_name(SEND_MODE));
+    printf("[构建命令] 开始构建 %d 条 %s 命令...\n", command_count, get_mode_name(send_mode));
     
-    for (int i = 1; i <= COMMAND_COUNT; i++) {
+    for (int i = 1; i <= command_count; i++) {
         char cmd_buf[2048];
         char key[64];
         char value[64];
@@ -258,7 +355,7 @@ int main() {
         
         sprintf(key, "zz%d", i);
         
-        switch (SEND_MODE) {
+        switch (send_mode) {
             case MODE_RSET: {
                 sprintf(value, "zzzgw%d", i);
                 cmd_len = build_resp_command(cmd_buf, "RSET", key, value);
@@ -282,9 +379,10 @@ int main() {
                 break;
             }
             default: {
-                printf("[Error] 未知的模式: %d\n", SEND_MODE);
+                printf("[Error] 未知的模式: %d\n", send_mode);
                 free(big_buf);
                 fclose(output_file);
+                fclose(send_file);
                 close(sockfd);
                 return -1;
             }
@@ -295,8 +393,8 @@ int main() {
         offset += cmd_len;
         
         // 每100条打印一次进度
-        if (i % 100 == 0) {
-            printf("[构建进度] %d/%d\n", i, COMMAND_COUNT);
+        if (i % 1000 == 0) {
+            printf("[构建进度] %d/%d\n", i, command_count);
         }
     }
     
@@ -311,8 +409,8 @@ int main() {
     printf("[构建完成] 命令总长度: %u 字节\n", total_len);
     printf("\n[发送] 开始发送数据...\n");
     
-    // 发送数据
-    send_all(sockfd, big_buf, offset);
+    // ✅ 修改：使用 send_all_and_save 函数，发送并保存
+    send_all_and_save(sockfd, big_buf, offset, send_file);
     
     printf("[发送] 发送完成，等待响应...\n");
     
@@ -371,8 +469,8 @@ int main() {
     printf("[RSAVE] 命令长度: %d 字节\n", rsave_cmd_len);
     printf("[RSAVE] 发送 RSAVE 命令...\n");
     
-    // 发送 RSAVE 命令
-    send_all(sockfd, rsave_packet, 4 + rsave_cmd_len);
+    // ✅ 修改：使用 send_all_and_save 函数，发送并保存
+    send_all_and_save(sockfd, rsave_packet, 4 + rsave_cmd_len, send_file);
     
     printf("[RSAVE] 发送完成，等待响应...\n");
     
@@ -417,6 +515,10 @@ int main() {
     
     printf("\n[Client] 完成\n");
     printf("========================================\n");
+    
+    // ✅ 新增：关闭发送数据文件
+    fclose(send_file);
+    printf("[Client] 所有发送数据已保存到: %s\n", SEND_OUTPUT_FILE);
     
     free(big_buf);
     fclose(output_file);

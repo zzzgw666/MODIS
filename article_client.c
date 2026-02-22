@@ -12,8 +12,32 @@
 #define SERVER_PORT         2000
 #define INPUT_FILE           "test_article.txt"      // 输入文章文件（value值）
 #define OUTPUT_FILE          "last_response.txt"  // 接收到的文章保存文件
+#define SEND_OUTPUT_FILE     "article_send_data.txt"  // 发送数据保存文件
+// #define KEY_TEMPLATE         "Article Key\nWith SpacesAnd\nSpecial Chars!@#$"  // Key模板
+#define KEY_TEMPLATE         "zz"  // Key模板
 
 /* ========================================= */
+
+// 可靠发送并保存到文件（每次打开文件追加写入）
+void send_all_and_save(int sockfd, const char *buf, uint32_t len) {
+    // 先保存到文件（追加模式）
+    FILE *send_file = fopen(SEND_OUTPUT_FILE, "ab");
+    if (send_file) {
+        fwrite(buf, 1, len, send_file);
+        fflush(send_file);
+        fclose(send_file);
+    }
+    // 再发送
+    uint32_t total_sent = 0;
+    while (total_sent < len) {
+        int n = send(sockfd, buf + total_sent, len - total_sent, 0);
+        if (n <= 0) { 
+            perror("[Error] Send failed"); 
+            exit(1); 
+        }
+        total_sent += n;
+    }
+}
 
 // 可靠发送
 void send_all(int sockfd, const char *buf, uint32_t len) {
@@ -172,12 +196,11 @@ char* read_file_binary(const char* filename, size_t* file_size) {
 
 // 生成不规则的key（含空格、回车等）
 char* generate_irregular_key(int* key_len) {
-    const char* key_template = "Article Key\nWith SpacesAnd\nSpecial Chars!@#$";
-    printf("key_template: %s\n",key_template);
-    int len = (int)strlen(key_template);
+    printf("key_template: %s\n", KEY_TEMPLATE);
+    int len = (int)strlen(KEY_TEMPLATE);
     char* key = (char*)malloc((size_t)len);
     if (key) {
-        memcpy(key, key_template, (size_t)len);
+        memcpy(key, KEY_TEMPLATE, (size_t)len);
         *key_len = len;
     }
     return key;
@@ -218,6 +241,15 @@ int main() {
     printf("========================================\n");
     printf("[Client] 长文章测试客户端\n");
     printf("========================================\n\n");
+    
+    // ✅ 修改：程序开始时清空发送数据文件（覆盖模式）
+    FILE *send_file = fopen(SEND_OUTPUT_FILE, "wb");
+    if (send_file == NULL) {
+        perror("[Error] 无法创建发送数据输出文件");
+        return -1;
+    }
+    fclose(send_file);  // 立即关闭，清空文件
+    printf("[Client] 发送数据将保存到: %s（已清空）\n", SEND_OUTPUT_FILE);
     
     // 0. 创建输出文件（如果不存在）
     if (create_output_file(OUTPUT_FILE) != 0) {
@@ -319,7 +351,8 @@ int main() {
     
     printf("[发送] RSET命令长度: %d 字节\n", rset_cmd_len);
     printf("[发送] 发送 RSET 命令...\n");
-    send_all(sockfd, rset_packet, 4 + rset_cmd_len);
+    // ✅ 修改：使用 send_all_and_save 函数（不再传递文件指针）
+    send_all_and_save(sockfd, rset_packet, 4 + rset_cmd_len);
     printf("[发送] RSET 命令发送完成\n");
     
     free(rset_cmd_buf);
@@ -370,7 +403,8 @@ int main() {
     
     printf("[发送] RGET命令长度: %d 字节\n", rget_cmd_len);
     printf("[发送] 发送 RGET 命令...\n");
-    send_all(sockfd, rget_packet, 4 + rget_cmd_len);
+    // ✅ 修改：使用 send_all_and_save 函数（不再传递文件指针）
+    send_all_and_save(sockfd, rget_packet, 4 + rget_cmd_len);
     printf("[发送] RGET 命令发送完成\n");
     
     // 8. 接收 RGET 响应并保存到文件
@@ -466,6 +500,9 @@ int main() {
     
     printf("\n[完成] 测试完成\n");
     printf("========================================\n");
+    
+    // ✅ 修改：不再需要关闭文件，因为每次都是打开-写入-关闭
+    printf("[Client] 所有发送数据已保存到: %s\n", SEND_OUTPUT_FILE);
     
     // 清理
     free(file_content);

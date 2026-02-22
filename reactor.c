@@ -12,6 +12,8 @@
 #include "server.h"
 
 #define CONNECTION_SIZE 1024 // 1024 * 1024
+        // ✅ 新增：限制每次最多接收 64KB
+#define MAX_RECV_CHUNK (64 * 1024) // 64KB
 
 #define MAX_PORTS 20
 
@@ -24,7 +26,7 @@
 
 #define SLAVE_IP "192.168.150.148"  // 从机IP
 #define MASTER_IP "192.168.150.147" // 主机IP
-#define MASTER_PORT 2000
+#define MASTER_PORT 1997
 
 static int g_slave_fd = -1;  // [主机用] 记录从机
 static int g_master_fd = -1; // [从机用] 记录主机
@@ -138,15 +140,7 @@ int accept_cb(int fd) {
     unsigned short client_port = ntohs(clientaddr.sin_port);
     printf("[Reactor] 收到新连接: %s:%d (分配 FD: %d)\n", ip_str, client_port, clientfd);
 
-    /* ================== 修改开始：识别从机身份 ================== */
-#if (REPLICATION_ROLE == ROLE_MASTER)
-    // 这里直接复用上面已经转好的 ip_str
-    if (strcmp(ip_str, SLAVE_IP) == 0) {
-        g_slave_fd = clientfd;
-        printf("[Master] ⚡ 识别到备份从机连入，锁定同步通道 FD: %d\n", g_slave_fd);
-    }
-#endif
-    /* ================== 修改结束 ================== */
+
 
     event_register(clientfd, EPOLLIN); // | EPOLLET
 
@@ -162,7 +156,7 @@ int accept_cb(int fd) {
     return 0;
 }
 
-#if ENABLE_LONG_MESSAGE
+
 
 static void clean_conn_list_recv(int fd) {
     if (conn_list[fd].rbuffer != NULL) {
@@ -280,8 +274,13 @@ int recv_cb(int fd) {
         // 计算还需要接收多少字节
         int need = c->total_len - c->rlength;
 
-        count = recv(fd, c->rbuffer + 4 + c->rlength, need, 0);
+        // count = recv(fd, c->rbuffer + 4 + c->rlength, need, 0);
 
+
+        int actual_need = need < MAX_RECV_CHUNK ? need : MAX_RECV_CHUNK;
+        count = recv(fd, c->rbuffer + 4 + c->rlength, actual_need, 0); // 改为使用 actual_need
+        // printf(" !!!count: %d\n", count);
+        
         if (count == 0) {
             // 客户端断开连接
             printf("client disconnect: %d\n", fd);
@@ -324,32 +323,6 @@ int recv_cb(int fd) {
             int ret = kvs_request(&conn_list[fd]);
 #endif
 
-            /* ================== 修改开始：主从异步同步逻辑 ================== */
-#if (REPLICATION_ROLE == ROLE_MASTER)
-            // 1. 如果我是主机，且发件人不是从机，则将请求镜像给从机
-            if (fd != g_slave_fd && g_slave_fd != -1) {
-                struct conn* s_conn = &conn_list[g_slave_fd];
-                int full_len = c->total_len + 4;
-
-                // 为从机申请独立的发送缓存 wbuffer
-                char* slave_copy = (char*)kvs_malloc(full_len + 1);
-                if (slave_copy) {
-                    memcpy(slave_copy, c->rbuffer, full_len);
-                    slave_copy[full_len] = '\0';
-
-                    // 挂载到从机的 wbuffer
-                    if (s_conn->wbuffer)
-                        kvs_free(s_conn->wbuffer);
-
-                    s_conn->wbuffer = slave_copy;
-                    s_conn->wlength = full_len;
-                    s_conn->send_length = 0;
-
-                    // 注册从机的写事件，由 Reactor 的 send_cb 异步发走
-                    set_event(g_slave_fd, EPOLLOUT, 0);
-                }
-            }
-#endif
 
 #if (REPLICATION_ROLE == ROLE_SLAVE)
             // 2. 如果我是从机，收到主机的指令后，静默处理（不回话）
@@ -371,6 +344,7 @@ int recv_cb(int fd) {
         } else {
             // 还没收够，继续等待（LT模式会继续触发 EPOLLIN）
             // printf("recv not over %d\n\n\n\n\n\n", c->rlength);
+            // printf("recv count %d\n", count);
             return count;
         }
     } else {
@@ -381,58 +355,7 @@ int recv_cb(int fd) {
     }
 }
 
-#else
 
-int recv_cb(int fd) {
-
-    memset(conn_list[fd].rbuffer, 0, BUFFER_LENGTH);
-    int count = recv(fd, conn_list[fd].rbuffer, BUFFER_LENGTH, 0);
-    if (count == 0) { // disconnect
-        printf("client disconnect: %d\n", fd);
-        close(fd);
-
-        epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL); // unfinished
-
-        return 0;
-    } else if (count < 0) { //
-
-        printf("count: %d, errno: %d, %s\n", count, errno, strerror(errno));
-        close(fd);
-        epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
-
-        return 0;
-    }
-
-    conn_list[fd].rlength = count;
-    // printf("RECV: %s\n", conn_list[fd].rbuffer);
-
-#if 0 // echo
-
-	conn_list[fd].wlength = conn_list[fd].rlength;
-	memcpy(conn_list[fd].wbuffer, conn_list[fd].rbuffer, conn_list[fd].wlength);
-
-	printf("[%d]RECV: %s\n", conn_list[fd].rlength, conn_list[fd].rbuffer);
-
-#elif ENABLE_HTTP //如果三者要兼容，可以考虑设计模式，比如观察者模式，过滤器模式
-
-    http_request(&conn_list[fd]);
-
-#elif ENABLE_WEBSOCKET
-
-    ws_request(&conn_list[fd]);
-
-#elif ENABLE_KVSTORE
-
-    kvs_request(&conn_list[fd]);
-
-#endif
-
-    set_event(fd, EPOLLOUT, 0);
-
-    return count;
-}
-
-#endif
 
 int send_cb(int fd) {
     if (conn_list[fd].wbuffer == NULL || conn_list[fd].wlength == 0) {
