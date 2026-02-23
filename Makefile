@@ -11,9 +11,10 @@ FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
 SRCS = kvstore.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c
 
 # 测试程序的源文件列表
-TESTCASE_SRCS = client.c
+TESTCASE_SRCS        = client.c
 BIG_SEND_CLIENT_SRCS = big_send_client.c
-ARTICLE_CLIENT_SRCS = article_client.c
+ARTICLE_CLIENT_SRCS  = article_client.c
+CLIENT_SINGLE_SRCS   = client_single.c
 
 # 最终生成的目标文件名
 TARGET = kvstore
@@ -22,17 +23,18 @@ TARGET = kvstore
 SUBDIR = ./NtyCo/
 
 # 测试程序的目标文件名
-TESTCASE = client
+TESTCASE        = client
 BIG_SEND_CLIENT = big_send_client
-ARTICLE_CLIENT = article_client
+ARTICLE_CLIENT  = article_client
+CLIENT_SINGLE   = client_single
 
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
 
 # 默认目标 "all"，执行 `make` 时会运行这个
-# 它依赖于五个子目标：先编译 SUBDIR，然后编译 TARGET，最后编译 TESTCASE、BIG_SEND_CLIENT 和 ARTICLE_CLIENT
-all: $(SUBDIR) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT)
+# 它依赖于六个子目标：先编译 SUBDIR，然后编译 TARGET，最后编译 TESTCASE、BIG_SEND_CLIENT、ARTICLE_CLIENT 和 CLIENT_SINGLE
+all: $(SUBDIR) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE)
 
 # 如何构建子目录 (SUBDIR)
 # $@ 代表目标名，即 ./NtyCo/
@@ -71,6 +73,12 @@ $(ARTICLE_CLIENT): $(ARTICLE_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
 
+# 如何构建 client_single 程序
+# 它只依赖于自己的源文件
+$(CLIENT_SINGLE): $(CLIENT_SINGLE_SRCS)
+	$(CC) -o $@ $^
+
+
 # 通用规则（模式规则）：如何从 .c 文件生成 .o 文件
 # %.o: %.c 匹配所有 .o 和 .c 的文件对
 # -c: 只编译，不链接
@@ -83,4 +91,6 @@ $(ARTICLE_CLIENT): $(ARTICLE_CLIENT_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT) server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt 
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) \
+		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
+		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt

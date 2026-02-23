@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
+#include <sys/time.h>  // ✅ 新增：用于测量时间
 
 /* ================== 配置宏定义 ================== */
 #define SERVER_IP           "127.0.0.1"
@@ -241,6 +242,10 @@ int main(int argc, char** argv) {
     // 默认值
     int send_mode = MODE_RSET;
     int command_count = 100000;
+
+    // ✅ 新增：用于统计时间和QPS
+    struct timeval start_time, end_time;
+    long elapsed_ms = 0;
     
     // ============================================================================
     // 解析命令行参数
@@ -392,7 +397,7 @@ int main(int argc, char** argv) {
         memcpy(big_buf + offset, cmd_buf, cmd_len);
         offset += cmd_len;
         
-        // 每100条打印一次进度
+        // 每1000条打印一次进度
         if (i % 1000 == 0) {
             printf("[构建进度] %d/%d\n", i, command_count);
         }
@@ -408,8 +413,11 @@ int main(int argc, char** argv) {
     printf("\n[构建完成] 总包长度: %u 字节（含4字节头）\n", offset);
     printf("[构建完成] 命令总长度: %u 字节\n", total_len);
     printf("\n[发送] 开始发送数据...\n");
+
+    // ✅ 新增：发送前记录开始时间
+    gettimeofday(&start_time, NULL);
     
-    // ✅ 修改：使用 send_all_and_save 函数，发送并保存
+    // ✅ 使用 send_all_and_save 函数，发送并保存
     send_all_and_save(sockfd, big_buf, offset, send_file);
     
     printf("[发送] 发送完成，等待响应...\n");
@@ -439,6 +447,21 @@ int main(int argc, char** argv) {
                     // 解析并保存响应内容到文件
                     parse_and_save_response(resp_buf, resp_len, output_file);
                     printf("\n[保存] 所有响应已保存到 %s\n", RESPONSE_OUTPUT_FILE);
+
+                    // ✅ 新增：在完整收发一轮后记录结束时间并计算QPS
+                    gettimeofday(&end_time, NULL);
+                    elapsed_ms = (end_time.tv_sec - start_time.tv_sec) * 1000L +
+                                 (end_time.tv_usec - start_time.tv_usec) / 1000L;
+                    if (elapsed_ms <= 0) elapsed_ms = 1; // 防止除零
+
+                    double seconds = elapsed_ms / 1000.0;
+                    double qps = (double)command_count * 1000.0 / (double)elapsed_ms;
+
+                    printf("\n[统计] 批量命令总耗时: %ld 毫秒 (%.2f 秒)\n", elapsed_ms, seconds);
+                    printf("[统计] 命令条数: %d\n", command_count);
+                    printf("[统计] 平均每条命令耗时: %.4f 毫秒\n", (double)elapsed_ms / (double)command_count);
+                    printf("[统计] QPS: %.2f\n", qps);
+
                 } else {
                     printf("[Error] 接收响应数据不完整（期望 %u 字节，实际 %u 字节）\n", 
                            resp_len, received);
@@ -469,7 +492,7 @@ int main(int argc, char** argv) {
     printf("[RSAVE] 命令长度: %d 字节\n", rsave_cmd_len);
     printf("[RSAVE] 发送 RSAVE 命令...\n");
     
-    // ✅ 修改：使用 send_all_and_save 函数，发送并保存
+    // ✅ 使用 send_all_and_save 函数，发送并保存
     send_all_and_save(sockfd, rsave_packet, 4 + rsave_cmd_len, send_file);
     
     printf("[RSAVE] 发送完成，等待响应...\n");
