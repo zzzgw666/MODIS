@@ -446,7 +446,7 @@ int main(int argc, char** argv) {
         }
         
         // 每1000条打印一次进度
-        if (i % 1000 == 0) {
+        if (i % 5000 == 0) {
             printf("[进度] %d/%d (成功: %d, 失败: %d)\n", i, command_count, success_count, fail_count);
         }
     }

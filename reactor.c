@@ -11,6 +11,11 @@
 
 #include "server.h"
 
+#if ENABLE_IO_URING_AOF
+/* io_uring AOF 异步写盘完成事件轮询接口，定义在 io_uring_aof.c 中 */
+extern void aof_io_uring_poll_completions(void);
+#endif
+
 #define CONNECTION_SIZE 1024 // 1024 * 1024
         // ✅ 新增：限制每次最多接收 64KB
 #define MAX_RECV_CHUNK (64 * 1024) // 64KB
@@ -519,5 +524,12 @@ int reactor_start(unsigned short port, msg_handler handler) {
             }
 #endif
         }
+
+#if ENABLE_IO_URING_AOF
+        /* 每轮 epoll 事件处理完之后，顺便处理一下所有已完成的 AOF 异步写任务
+         * 这样可以确保 io_uring 队列中的资源及时回收，避免内存泄漏。
+         */
+        aof_io_uring_poll_completions();
+#endif
     }
 }

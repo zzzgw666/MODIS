@@ -397,10 +397,10 @@ int main(int argc, char** argv) {
         memcpy(big_buf + offset, cmd_buf, cmd_len);
         offset += cmd_len;
         
-        // 每1000条打印一次进度
-        if (i % 1000 == 0) {
-            printf("[构建进度] %d/%d\n", i, command_count);
-        }
+        // // 每1000条打印一次进度
+        // if (i % 1000 == 0) {
+        //     printf("[构建进度] %d/%d\n", i, command_count);
+        // }
     }
     
     // 计算总长度（不包括4字节头）

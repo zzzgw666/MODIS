@@ -21,9 +21,15 @@
 #define NETWORK_REACTOR     0
 #define NETWORK_PROACTOR    1
 #define NETWORK_NTYCO       2
-
-
+ 
+ 
 #define NETWORK_SELECT NETWORK_REACTOR
+
+/* 是否启用 io_uring 异步 AOF 写盘：
+ *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
+ *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
+ */
+#define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int length, char **response);
 
@@ -196,6 +202,18 @@ void load_kv_data();
 
 #endif
 
+
+/* ======================= io_uring AOF 接口（仅在开启宏时可见） ======================= */
+#if ENABLE_IO_URING_AOF
+/* 初始化 io_uring AOF 子系统，通常在 init_kvengine 中调用 */
+int aof_io_uring_init(const char* log_path);
+/* 轮询并处理已完成的 AOF I/O 任务，通常在 reactor 主循环中周期性调用 */
+void aof_io_uring_poll_completions(void);
+/* 提交一条完整 RESP 命令进行异步 AOF 写盘，接口内部会拷贝数据 */
+int aof_io_uring_submit(const char* cmd, size_t len);
+/* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
+void aof_io_uring_shutdown(void);
+#endif
 
 void flush_buffer_to_file(char *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);

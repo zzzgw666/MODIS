@@ -2,7 +2,7 @@
 
 #include "kvstore.h"
 #include <assert.h>
-
+#include <sys/time.h>
 #if ENABLE_ARRAY
 extern kvs_array_t global_array;
 #endif
@@ -555,26 +555,30 @@ int kvs_protocol(char* msg, int length, char** response) {
 }
 void flush_buffer_to_file(char* msg) {
     int mLength = get_length_of_cmd(msg);
-    if (mLength == 0)
+    if (mLength <= 0)
         return;
 
-    /* ✅ 修改部分：使用 "ab" (二进制追加) 模式打开，确保跨平台换行符不被干扰 */
+#if ENABLE_IO_URING_AOF
+    /* 使用 io_uring 异步写盘：接口内部会拷贝数据并在完成时释放内存 */
+    // printf("AOF msg: %.*s\n", mLength, msg);
+    (void)aof_io_uring_submit(msg, (size_t)mLength);
+#else
+    /* 传统同步刷盘路径：使用 "ab" (二进制追加) 模式打开，确保跨平台换行符不被干扰 */
     FILE* file = fopen(LOG_FILE, "ab");
     if (file == NULL) {
         perror("AOF 刷盘时打开文件失败");
         return;
     }
 
-    /* ✅ 修改部分：先写入4字节长度头（网络字节序），再写入完整命令 */
+    /* 先写入4字节长度头（网络字节序），再写入完整命令 */
     uint32_t net_len = htonl((uint32_t)mLength);
     fwrite(&net_len, 1, 4, file);
 
-    /* ✅ 修改部分：写入完整的RESP格式命令 */
+    /* 写入完整的RESP格式命令 */
     fwrite(msg, 1, mLength, file);
 
     fclose(file);
-
-    // printf("[AOF] 缓冲区数据已安全刷入二进制日志文件（长度头+命令）。\n");
+#endif
 }
 
 
@@ -627,9 +631,18 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
     
     // 只对需要持久化的命令进行落盘
     if (need_persist) {
+
         flush_buffer_to_file(msg);
     }
-    
+        // struct timeval aof_t1, aof_t2;
+        // gettimeofday(&aof_t1, NULL);
+
+        // flush_buffer_to_file(msg);
+
+        // gettimeofday(&aof_t2, NULL);
+        // long aof_usecs = (aof_t2.tv_sec - aof_t1.tv_sec) * 1000000L +
+        //                  (aof_t2.tv_usec - aof_t1.tv_usec);
+        // printf("[AOF-TIME] flush_buffer_to_file took %ld us\n", aof_usecs);
     // 注意：msg 不是在此函数内分配的内存，不能释放
     return ret;
 }
@@ -1031,6 +1044,8 @@ void load_and_replay_commands() {
 
 int init_kvengine(void) {
     // 创建日志文件（如果不存在）
+#if !ENABLE_IO_URING_AOF
+    /* 未开启 io_uring 时，沿用原有 fopen 创建日志文件的逻辑 */
     FILE* log_file = fopen(LOG_FILE, "a");
     if (log_file == NULL) {
         fprintf(stderr, "[Init] 警告：无法创建增量持久化日志文件 '%s'\n", LOG_FILE);
@@ -1038,6 +1053,12 @@ int init_kvengine(void) {
         fclose(log_file);
         printf("[Init] 增量持久化日志文件 '%s' 已就绪\n", LOG_FILE);
     }
+#else
+    /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
+    if (aof_io_uring_init(LOG_FILE) != 0) {
+        fprintf(stderr, "[Init] 错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘\n");
+    }
+#endif
 
     FILE* full_persistence_file = fopen(LOG_FILE_FULL_PERSISTENCE, "a");
     if (full_persistence_file == NULL) {
@@ -1076,6 +1097,11 @@ void dest_kvengine(void) {
 
 #if ENABLE_HASH
     kvs_hash_destory(&global_hash);
+#endif
+
+#if ENABLE_IO_URING_AOF
+    /* 关闭 io_uring AOF 子系统，确保所有 I/O 任务完成且内存释放干净 */
+    aof_io_uring_shutdown();
 #endif
 }
 
