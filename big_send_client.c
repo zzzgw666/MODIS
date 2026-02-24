@@ -6,7 +6,7 @@
 #include <stdint.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
-#include <sys/time.h>  // ✅ 新增：用于测量时间
+#include <sys/time.h>
 
 /* ================== 配置宏定义 ================== */
 #define SERVER_IP           "127.0.0.1"
@@ -23,6 +23,16 @@
 #define RESPONSE_OUTPUT_FILE "client_responses.txt"
 // 发送数据输出文件
 #define SEND_OUTPUT_FILE    "client_sent_data.txt"
+
+/* ================== 缓冲区大小宏定义 ================== */
+#define BUF_LEN_STR         16   // 长度字符串缓冲区（最大int约10位）
+#define BUF_COUNT_STR       16   // 命令数量字符串缓冲区
+#define BUF_CONTENT         512  // 响应内容解析缓冲区
+#define BUF_CMD             256  // 单条命令构建缓冲区
+#define BUF_KEY             32   // Key缓冲区
+#define BUF_VALUE           32   // Value缓冲区
+#define BUF_RSAVE_CMD       128  // RSAVE命令缓冲区
+#define BUF_RSAVE_PACKET    (BUF_RSAVE_CMD + 4)  // RSAVE包缓冲区（命令+4字节头）
 
 /* ========================================= */
 
@@ -56,7 +66,7 @@ int build_resp_bulk_string(char *buf, const char *str, int str_len) {
     buf[offset++] = '$';
     
     // 将长度转为字符串
-    char len_str[32];
+    char len_str[BUF_LEN_STR];
     int len_str_len = sprintf(len_str, "%d", str_len);
     memcpy(buf + offset, len_str, len_str_len);
     offset += len_str_len;
@@ -87,7 +97,7 @@ int build_resp_command(char *buf, const char *cmd, const char *key, const char *
     
     // 构建数组头：*<count>\r\n
     buf[offset++] = '*';
-    char count_str[32];
+    char count_str[BUF_COUNT_STR];
     int count_str_len = sprintf(count_str, "%d", argc);
     memcpy(buf + offset, count_str, count_str_len);
     offset += count_str_len;
@@ -172,7 +182,7 @@ void parse_and_save_response(const char *resp_buf, uint32_t resp_len, FILE *outp
         if (remaining == 0) break;
         
         // 解析块字符串
-        char content[4096];
+        char content[BUF_CONTENT];
         int consumed = 0;
         int content_len = parse_resp_bulk_string(p, remaining, content, sizeof(content), &consumed);
         
@@ -353,9 +363,9 @@ int main(int argc, char** argv) {
     printf("[构建命令] 开始构建 %d 条 %s 命令...\n", command_count, get_mode_name(send_mode));
     
     for (int i = 1; i <= command_count; i++) {
-        char cmd_buf[2048];
-        char key[64];
-        char value[64];
+        char cmd_buf[BUF_CMD];
+        char key[BUF_KEY];
+        char value[BUF_VALUE];
         int cmd_len = 0;
         
         sprintf(key, "zz%d", i);
@@ -479,11 +489,11 @@ int main(int argc, char** argv) {
     printf("[RSAVE] 开始发送 RSAVE 命令...\n");
     
     // 构建 RSAVE 命令
-    char rsave_cmd_buf[2048];
+    char rsave_cmd_buf[BUF_RSAVE_CMD];
     int rsave_cmd_len = build_resp_command(rsave_cmd_buf, "RSAVE", NULL, NULL);
     
     // 构建发送包（4字节头 + 命令）
-    char rsave_packet[2048 + 4];
+    char rsave_packet[BUF_RSAVE_PACKET];
     uint32_t rsave_total_len = (uint32_t)rsave_cmd_len;
     uint32_t net_rsave_len = htonl(rsave_total_len);
     memcpy(rsave_packet, &net_rsave_len, 4);
