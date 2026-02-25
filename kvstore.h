@@ -175,6 +175,15 @@ int kvs_hash_create(hashtable_t* hash);
 
 #define LOG_FILE_FULL_PERSISTENCE "full_persistence.txt"
 
+/* 是否启用 mmap 方式加载增量持久化日志：
+ *  - 0：关闭，使用原有 fread 逐条读取逻辑
+ *  - 1：开启，使用 mmap 一次性映射并顺序解析
+ *
+ *  注意：你可以在这里把值改成 1 来启用 mmap 加载；
+ *       当改回 0 时，会完全回退到原来的 fread 实现。
+ */
+#define ENABLE_MMAP_REPLAY 1
+
 typedef struct msg_buffer_s{
 	char *msgs;
 	int mLength;
