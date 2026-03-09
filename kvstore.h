@@ -14,7 +14,7 @@
 #define REPLICATION_SLAVE   0
 
 
-#define ENABLE_MEM_POOL 0
+#define ENABLE_MEM_POOL 1
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 
@@ -29,9 +29,9 @@
  *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
-#define ENABLE_IO_URING_AOF 0
+#define ENABLE_IO_URING_AOF 1
 
-typedef int (*msg_handler)(char *msg, int length, char **response);
+typedef int (*msg_handler)(char *msg, int *length, char **response);
 
 extern int reactor_start(unsigned short port, msg_handler handler);
 extern int proactor_start(unsigned short port, msg_handler handler);
@@ -39,8 +39,12 @@ extern int ntyco_start(unsigned short port, msg_handler handler);
 
 
 #define ENABLE_ARRAY		1
-#define ENABLE_RBTREE		1
-#define ENABLE_HASH			1
+#define ENABLE_RBTREE		2
+#define ENABLE_HASH			3
+
+#define USE_STRUCTURE ENABLE_RBTREE
+
+
 
 #if ENABLE_ARRAY
 
@@ -226,7 +230,7 @@ void aof_io_uring_shutdown(void);
 
 void flush_buffer_to_file(char *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
-int kvs_protocol_batch_wrapper(char* msg, int length, char** response);
+int kvs_protocol_batch_wrapper(char* msg, int *length, char** response);
 void load_and_replay_commands();
 
 void *kvs_malloc(size_t size);

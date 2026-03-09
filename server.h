@@ -20,27 +20,19 @@ typedef int (*RCALLBACK)(int fd);
 #if ENABLE_LONG_MESSAGE
 
 
-enum {
-	STATE_RECV_HEADER = 0,
-	STATE_RECV_BODY,
-};
-
 
 struct conn {
 	int fd;
 
     char* rbuffer;
-    char header_buf[5];
-    int total_len;
-	int header_received_length;
-	int recv_state;
-	int rlength;
+    int alloc_rlength;
+	int used_rlength;
 
     char* wbuffer;
-	int send_length;
+    int send_length;
     int wlength;
 
-	RCALLBACK send_callback;
+    RCALLBACK send_callback;
 
 	union {
 		RCALLBACK recv_callback;
@@ -99,7 +91,7 @@ int ws_response(struct conn *c);
 #endif
 
 #if ENABLE_KVSTORE
-int kvs_request(struct conn *c);
+int kvs_request(struct conn *c, char *buffer, int recv_length);
 int kvs_response(struct conn *c);
 #endif
 
