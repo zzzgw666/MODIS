@@ -1147,6 +1147,8 @@ void load_kv_data() {
         ret = kvs_rbtree_set(&global_rbtree, key, value, 0);
 #elif (USE_STRUCTURE == ENABLE_ARRAY)
         ret = kvs_array_set(&global_array, key, value);
+#elif (USE_STRUCTURE == ENABLE_HASH)
+        ret = kvs_hash_set(&global_hash, key, value);
 #else
         fprintf(stderr, "[Snapshot-Loader-方案1] 未知的数据结构类型。\n");
         kvs_free(kv_pair_buf);
@@ -1381,7 +1383,7 @@ int main(int argc, char* argv[]) {
     struct timeval start_time, end_time;
     gettimeofday(&start_time, NULL);
 
-    load_and_replay_commands();
+    // load_and_replay_commands();
 
     gettimeofday(&end_time, NULL);
     long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
@@ -1395,7 +1397,7 @@ int main(int argc, char* argv[]) {
     printf("\n");
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
-    // load_kv_data();
+    load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port, kvs_protocol_batch_wrapper);
