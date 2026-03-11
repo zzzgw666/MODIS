@@ -13,7 +13,6 @@
 #define REPLICATION_MASTER  1
 #define REPLICATION_SLAVE   0
 
-
 #define ENABLE_MEM_POOL 1
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
@@ -42,9 +41,7 @@ extern int ntyco_start(unsigned short port, msg_handler handler);
 #define ENABLE_RBTREE		2
 #define ENABLE_HASH			3
 
-#define USE_STRUCTURE ENABLE_ARRAY
-
-
+#define USE_STRUCTURE ENABLE_HASH
 
 #if ENABLE_ARRAY
 
@@ -154,11 +151,11 @@ typedef struct hashtable_s {
 	int max_slots;
 	int count;
 
-
 } hashtable_t;
 
 typedef struct hashtable_s kvs_hash_t;
 
+int kvs_hash_load_in_file(hashtable_t *hash);
 int kvs_hash_set(hashtable_t* hash, char* key, char* value);
 char* kvs_hash_get(hashtable_t* hash, char* key);
 int kvs_hash_mod(hashtable_t* hash, char* key, char* value);

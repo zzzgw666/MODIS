@@ -125,7 +125,9 @@ char* kvs_sub_cmd_copy(char* subString) {
     return res;
 }
 
-const char* command[] = {"SET", "GET", "DEL", "MOD", "EXIST", "SAVE", "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
+const char* command[] = {"SET",  "GET",  "DEL",  "MOD",  "EXIST",  "SAVE", 
+                         "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", 
+                         "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
 enum {
 
@@ -151,7 +153,7 @@ enum {
     KVS_CMD_HDEL,
     KVS_CMD_HMOD,
     KVS_CMD_HEXIST,
-    KVS_CMD_HAVE,
+    KVS_CMD_HSAVE,
 
     KVS_CMD_COUNT,
 
@@ -345,54 +347,66 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
             break;
 #endif
 #endif
-
 #if ENABLE_HASH
         case KVS_CMD_HSET:
             ret = kvs_hash_set(&global_hash, key, value);
             if (ret < 0)
-                length = kvs_build_response(response, "ERROR\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 11);
             else if (ret == 0)
-                length = kvs_build_response(response, "OK\r\n", 4);
+                length = kvs_build_response(response, "$2\r\nOK\r\n", 8);
             else
-                length = kvs_build_response(response, "EXIST\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nEXIST\r\n", 11);
             break;
 
         case KVS_CMD_HGET: {
             char* result = kvs_hash_get(&global_hash, key);
             if (result == NULL)
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
-            else
-                length = kvs_build_response(response, result, strlen(result));
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 14);
+            else {
+                int result_len = get_sub_string_totalLength(result);
+                length = kvs_build_response(response, result, result_len);
+            }
             break;
         }
 
         case KVS_CMD_HDEL:
             ret = kvs_hash_del(&global_hash, key);
             if (ret < 0)
-                length = kvs_build_response(response, "DEL ERROR\r\n", 11);
+                length = kvs_build_response(response, "$9\r\nDEL ERROR\r\n", 15);
             else if (ret == 0)
-                length = kvs_build_response(response, "DEL OK\r\n", 8);
+                length = kvs_build_response(response, "$6\r\nDEL OK\r\n", 12);
             else
-                length = kvs_build_response(response, "DEL NO EXIST\r\n", 14);
+                length = kvs_build_response(response, "$12\r\nDEL NO EXIST\r\n", 19);
             break;
 
         case KVS_CMD_HMOD:
             ret = kvs_hash_mod(&global_hash, key, value);
             if (ret < 0)
-                length = kvs_build_response(response, "ERROR\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 11);
             else if (ret == 0)
-                length = kvs_build_response(response, "OK\r\n", 4);
+                length = kvs_build_response(response, "$2\r\nOK\r\n", 8);
             else
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 14);
             break;
 
         case KVS_CMD_HEXIST:
             ret = kvs_hash_exist(&global_hash, key);
             if (ret == 0)
-                length = kvs_build_response(response, "EXIST\r\n", 7);
+                length = kvs_build_response(response, "$5\r\nEXIST\r\n", 11);
             else
-                length = kvs_build_response(response, "NO EXIST\r\n", 10);
+                length = kvs_build_response(response, "$8\r\nNO EXIST\r\n", 14);
             break;
+
+#if KVS_FULL_PERSISTENCE
+        case KVS_CMD_HSAVE:
+            ret = kvs_hash_load_in_file(&global_hash);
+            if (ret < 0)
+                length = kvs_build_response(response, "$5\r\nERROR\r\n", 11);
+            else
+                length = kvs_build_response(response, "$16\r\nHSAVE SUCCESSFUL\r\n", 23);
+            break;
+#endif
+
 #endif
 
         default:
