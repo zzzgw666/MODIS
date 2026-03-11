@@ -42,7 +42,7 @@ extern int ntyco_start(unsigned short port, msg_handler handler);
 #define ENABLE_RBTREE		2
 #define ENABLE_HASH			3
 
-#define USE_STRUCTURE ENABLE_RBTREE
+#define USE_STRUCTURE ENABLE_ARRAY
 
 
 
@@ -69,7 +69,7 @@ char *kvs_array_get(kvs_array_t *inst, char *key);
 int kvs_array_del(kvs_array_t *inst, char *key);
 int kvs_array_mod(kvs_array_t *inst, char *key, char *value);
 int kvs_array_exsit(kvs_array_t *inst,char *key);
-
+int kvs_array_load_in_file(kvs_array_t *inst);
 #endif
 
 
