@@ -1397,18 +1397,18 @@ int main(int argc, char* argv[]) {
     printf("\n");
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
-    load_kv_data();
+    // load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
-    reactor_start(port, kvs_protocol_batch_wrapper);
+    reactor_start(port);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_NTYCO)
-    ntyco_start(port, kvs_protocol_batch_wrapper);
+    ntyco_start(port);
 #endif
 
 #if (NETWORK_SELECT == NETWORK_PROACTOR)
-    proactor_start(port, kvs_protocol_batch_wrapper);
+    proactor_start(port);
 #endif
 
     dest_kvengine();

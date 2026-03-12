@@ -8,7 +8,7 @@ CC = gcc
 FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
 
 # 主程序的源文件列表
-SRCS = kvstore.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c
+SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c

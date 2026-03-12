@@ -22,26 +22,26 @@
 #define NETWORK_NTYCO       2
  
  
-#define NETWORK_SELECT NETWORK_REACTOR
+#define NETWORK_SELECT NETWORK_NTYCO
 
 /* 是否启用 io_uring 异步 AOF 写盘：
  *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
-#define ENABLE_IO_URING_AOF 1
+#define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 
-extern int reactor_start(unsigned short port, msg_handler handler);
-extern int proactor_start(unsigned short port, msg_handler handler);
-extern int ntyco_start(unsigned short port, msg_handler handler);
+extern int reactor_start(unsigned short port);
+extern int proactor_start(unsigned short port);
+extern int ntyco_start(unsigned short port);
 
 
 #define ENABLE_ARRAY		1
 #define ENABLE_RBTREE		2
 #define ENABLE_HASH			3
 
-#define USE_STRUCTURE ENABLE_HASH
+#define USE_STRUCTURE ENABLE_RBTREE
 
 #if ENABLE_ARRAY
 
