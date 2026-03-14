@@ -5,6 +5,11 @@
 #include <string.h>
 #include <unistd.h>
 
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+// 从机模式下：记录“主机指令通道”的 fd
+static int g_master_fd = -1;
+#endif
+
 // ============================================================================
 // 协程发送函数：循环发送所有数据（协程里可以阻塞，所以写法简单）
 // ============================================================================
@@ -72,6 +77,15 @@ void server_reader(void *arg) {
                 printf("[NtyCo] Protocol error on fd %d\n", fd);
                 break;
             }
+
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+            // 如果是从机，并且这个 fd 是“主机 → 从机”的复制通道：
+            // 只执行命令，同步数据，不回包给主机（参考 reactor.c 157-163）
+            if (fd == g_master_fd) {
+                clean_conn_list_send(&c);  // 销毁可能生成的回复 buffer
+                wlen = 0;                  // 不触发下面的发送逻辑
+            }
+#endif
             
             if (wlen > 0) {
                 // 3. 有响应需要发送（传输层负责）
@@ -157,7 +171,7 @@ void server(void *arg) {
             continue;
         }
 
-        // 打印连接信息：客户端IP/端口/FD
+        // 打印连接信息：客户端IP/端口/FD（调试用）
         {
             const char *ip_str = inet_ntoa(remote.sin_addr);
             unsigned short client_port = ntohs(remote.sin_port);
@@ -180,12 +194,57 @@ void server(void *arg) {
     }
 }
 
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+// ============================================================================
+// 从机：启动时主动连接主机一次，建立“主 → 从 复制通道”
+// ============================================================================
+static void connect_master_once() {
+    int m_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (m_fd < 0) {
+        perror("slave socket");
+        return;
+    }
+
+    struct sockaddr_in m_addr;
+    memset(&m_addr, 0, sizeof(m_addr));
+    m_addr.sin_family = AF_INET;
+    m_addr.sin_port   = htons(MASTER_PORT);      // 和 reactor.c 使用同一组宏
+    m_addr.sin_addr.s_addr = inet_addr(MASTER_IP);
+
+    if (connect(m_fd, (struct sockaddr*)&m_addr, sizeof(m_addr)) == 0) {
+        printf("[Slave] 已建立主从连接，开始同步。FD: %d\n", m_fd);
+        g_master_fd = m_fd;
+
+        // 交给协程读逻辑处理，就像普通客户端一样
+        int *pfd = (int *)malloc(sizeof(int));
+        if (!pfd) {
+            printf("[Slave] Malloc failed for master fd\n");
+            close(m_fd);
+            g_master_fd = -1;
+            return;
+        }
+        *pfd = m_fd;
+
+        nty_coroutine *read_co;
+        nty_coroutine_create(&read_co, server_reader, pfd);
+    } else {
+        printf("[Slave] 无法连接主机，将独立运行。\n");
+        close(m_fd);
+    }
+}
+#endif
+
 // ============================================================================
 // NtyCo 启动入口
 // ============================================================================
 int ntyco_start(unsigned short port) {
     nty_coroutine *co = NULL;
     nty_coroutine_create(&co, server, &port);
+
+#if (REPLICATION_ROLE == ROLE_SLAVE)
+    // 从机模式：启动协程服务器后，主动连一次主机，建立指令通道
+    connect_master_once();
+#endif
 
     nty_schedule_run();
     return 0;
