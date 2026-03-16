@@ -8,7 +8,7 @@
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
-
+#include <signal.h>
 #include "server.h"
 
 #if ENABLE_IO_URING_AOF

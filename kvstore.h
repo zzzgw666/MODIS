@@ -9,6 +9,7 @@
 #include <stdint.h>    // 必须！定义了 uint32_t
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
 
+#define ENABLE_MEM_LEAK_CHECK 1
 
 #define REPLICATION_MASTER  1
 #define REPLICATION_SLAVE   0
@@ -20,9 +21,9 @@
 #define NETWORK_REACTOR     0
 #define NETWORK_PROACTOR    1
 #define NETWORK_NTYCO       2
+
  
- 
-#define NETWORK_SELECT NETWORK_NTYCO
+#define NETWORK_SELECT NETWORK_REACTOR
 
 /* 是否启用 io_uring 异步 AOF 写盘：
  *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
