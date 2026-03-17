@@ -5,7 +5,7 @@ CC = gcc
 # -I: 指定头文件搜索路径
 # -L: 指定库文件搜索路径
 # -l: 指定要链接的库
-FLAGS = -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
+FLAGS = -g -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
 
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c

@@ -48,6 +48,14 @@ struct timeval begin;
 
 struct conn conn_list[CONNECTION_SIZE] = {0};
 // fd
+/* ================== 新增：reactor 运行控制 & 信号处理 ================== */
+static volatile sig_atomic_t g_reactor_running = 1;
+
+static void reactor_stop_signal_handler(int signo) {
+    (void)signo;
+    g_reactor_running = 0;
+}
+/* ============================================================= */
 
 int set_event(int fd, int event, int flag) {
 
@@ -275,10 +283,25 @@ int reactor_start(unsigned short port) {
 #endif
     /* ================== 修改结束 ================== */
 
-    while (1) { // mainloop
+    /* ================== 新增：注册停止信号处理 ================== */
+    signal(SIGINT, reactor_stop_signal_handler);
+    signal(SIGTERM, reactor_stop_signal_handler);
+    /* ============================================================= */
+
+    while (g_reactor_running) { // mainloop
 
         struct epoll_event events[1024] = {0};
         int nready = epoll_wait(epfd, events, 1024, -1);
+
+        if (nready < 0) {
+            if (errno == EINTR) {
+                /* epoll_wait 被信号中断，检查运行标志后继续/退出 */
+                continue;
+            }
+            /* 其他错误暂时打印一下，后续有需要可以做更细致处理 */
+            printf("epoll_wait error: %d -> %s\n", errno, strerror(errno));
+            break;
+        }
 
         int i = 0;
         for (i = 0; i < nready; i++) {
@@ -301,4 +324,7 @@ int reactor_start(unsigned short port) {
         aof_io_uring_poll_completions();
 #endif
     }
+    printf("Reactor 正在关闭...\n");
+
+    return 0;
 }

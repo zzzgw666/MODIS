@@ -48,16 +48,16 @@ static free_t  free_f   = NULL;
 
 static int enable_malloc = 1;
 
-static void *TranslateToSymbol(void *addr) {
+static void* TranslateToSymbol(void* addr) {
 
     Dl_info info;
-    struct link_map *link = NULL;
+    struct link_map* link = NULL;
 
-    if (dladdr1(addr, &info, (void *)&link, RTLD_DL_LINKMAP) == 0 || link == NULL) {
+    if (dladdr1(addr, &info, (void*)&link, RTLD_DL_LINKMAP) == 0 || link == NULL) {
         return addr;
     }
-
-    return (void *)((char *)addr - link->l_addr);
+    // printf("(void *)((char *)addr - link->l_addr): %p\n", (void*)((char*)addr - link->l_addr));
+    return (void*)((char*)addr - link->l_addr);
 }
 
 void *malloc(size_t size) {
@@ -84,7 +84,7 @@ void *malloc(size_t size) {
 
         ptr = malloc_f(size);
 
-        void *caller = __builtin_return_address(0);
+        void *caller = __builtin_return_address(1);
 
         ensure_block_dir();  // 确保 ./block 存在
 

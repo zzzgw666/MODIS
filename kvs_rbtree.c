@@ -467,10 +467,12 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
     if (inst == NULL)
         return;
     rbtree_node* node = NULL;
-    while (!(node = inst->root)) {
+    while ((node = inst->root) != inst->nil) {
         rbtree_node* mini = rbtree_mini(inst, node);
-
         rbtree_node* cur = rbtree_delete(inst, mini);
+        // 注意：Key/Value 也是 kvs_malloc 出来的，要一并释放
+        kvs_free(cur->key);
+        kvs_free(cur->value);
         kvs_free(cur);
     }
     kvs_free(inst->nil);
