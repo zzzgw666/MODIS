@@ -671,22 +671,14 @@ void flush_buffer_to_file(char* msg) {
         return;
 
 #if ENABLE_IO_URING_AOF
-    /* 使用 io_uring 异步写盘：接口内部会拷贝数据并在完成时释放内存 */
-    // printf("AOF msg: %.*s\n", mLength, msg);
     (void)aof_io_uring_submit(msg, (size_t)mLength);
 #else
-    /* 传统同步刷盘路径：使用 "ab" (二进制追加) 模式打开，确保跨平台换行符不被干扰 */
     FILE* file = fopen(LOG_FILE, "ab");
     if (file == NULL) {
         perror("AOF 刷盘时打开文件失败");
         return;
     }
 
-    /* 先写入4字节长度头（网络字节序），再写入完整命令 */
-    uint32_t net_len = htonl((uint32_t)mLength);
-    fwrite(&net_len, 1, 4, file);
-
-    /* 写入完整的RESP格式命令 */
     fwrite(msg, 1, mLength, file);
 
     fclose(file);
@@ -1225,29 +1217,22 @@ void load_kv_data() {
 
 void load_and_replay_commands() {
 
-#if ENABLE_MMAP_REPLAY
-    /* ================= mmap 版本增量日志重放 =================
-     * 日志格式：重复的 [4字节网络序长度][RESP 命令体]
-     * 这里采用一次 mmap 整个文件，然后在内存中顺序解析每条命令，
-     * 避免多次 fread / malloc，且不产生额外堆内存，需要注意的只有
-     * munmap/close 的资源释放。
-     */
-
+    printf("[Loader] 开始加载增量持久化日志文件：'%s'\n", LOG_FILE);
     int fd = open(LOG_FILE, O_RDONLY);
     if (fd < 0) {
-        printf("[Loader-mmap] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", LOG_FILE);
+        printf("[Loader] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", LOG_FILE);
         return;
     }
 
     struct stat st;
     if (fstat(fd, &st) < 0) {
-        perror("[Loader-mmap] 获取日志文件大小失败");
+        perror("[Loader] 获取日志文件大小失败");
         close(fd);
         return;
     }
 
     if (st.st_size == 0) {
-        printf("[Loader-mmap] 日志文件 '%s' 为空，跳过重放。\n", LOG_FILE);
+        printf("[Loader] 日志文件 '%s' 为空，跳过重放。\n", LOG_FILE);
         close(fd);
         return;
     }
@@ -1255,108 +1240,45 @@ void load_and_replay_commands() {
     size_t file_size = (size_t)st.st_size;
     void* map_base = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (map_base == MAP_FAILED) {
-        perror("[Loader-mmap] mmap 日志文件失败");
+        perror("[Loader] mmap 日志文件失败");
         close(fd);
         return;
     }
 
-    printf("[Loader-mmap] 使用 mmap 方式加载二进制历史日志（大小 %zu 字节），开始精准重放...\n", file_size);
+    printf("[Loader] mmap 加载增量日志（大小 %zu 字节），开始重放...\n", file_size);
 
     char* cursor = (char*)map_base;
     char* end = cursor + file_size;
     int count = 0;
 
-    while (cursor + 4 <= end) {
-        /* 1. 读取 4 字节长度头（网络字节序） */
-        uint32_t net_len = 0;
-        memcpy(&net_len, cursor, 4);
-        cursor += 4;
-
-        uint32_t body_len = ntohl(net_len);
-
-        /* 基本健壮性检查，防止日志损坏导致越界 */
-        if (body_len == 0) {
-            printf("[Loader-mmap] 警告：遇到长度为 0 的记录，停止重放。\n");
+    while (cursor < end) {
+        int sub_len = get_length_of_cmd(cursor);
+        if (sub_len <= 0) {
+            printf("[Loader] 警告：无法解析命令长度，停止重放。\n");
             break;
         }
-        if (cursor + body_len > end) {
-            printf("[Loader-mmap] 警告：记录长度越界（长度 %u，剩余 %ld），日志可能损坏，停止重放。\n", body_len, (long)(end - cursor));
+        if (cursor + sub_len > end) {
+            printf("[Loader] 警告：命令长度越界（长度 %d，剩余 %ld），日志可能损坏，停止重放。\n",
+                   sub_len, (long)(end - cursor));
             break;
         }
 
-        /* 2. 直接在 mmap 出来的内存上调用协议解析
-         *    注意：kvs_protocol 只依赖长度，不强制需要 '\0' 结尾，
-         *    所以这里不再进行额外拷贝和 malloc，避免额外内存管理。
-         */
-        int ret = kvs_protocol(cursor, (int)body_len, NULL);
+        int ret = kvs_protocol(cursor, sub_len, NULL);
         if (ret == -1) {
-            printf("[Loader-mmap] 警告：重放命令失败，跳过该命令。\n");
+            printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
         } else {
             count++;
         }
 
-        /* 3. 前进到下一条记录 */
-        cursor += body_len;
+        cursor += sub_len;
     }
 
-    /* 4. 释放 mmap 及文件描述符，确保没有资源泄漏 */
     munmap(map_base, file_size);
     close(fd);
 
-    printf("[Loader-mmap] 二进制日志重放完毕，共恢复 %d 条有效指令。\n", count);
-
-#else
-
-    /* ✅ 原始版本：使用 "rb" (二进制只读) + fread 逐条读取 */
-    FILE* file = fopen(LOG_FILE, "rb");
-    if (file == NULL) {
-        printf("[Loader] 日志文件 '%s' 不存在，作为新服务启动。\n", LOG_FILE);
-        return;
-    }
-    printf("[Loader] 发现二进制历史日志，开始精准重放...\n");
-
-    uint32_t net_len;
-    int count = 0;
-
-    /* ✅ 先读取4字节长度头，然后读取对应长度的命令内容 */
-    while (fread(&net_len, 1, 4, file) == 4) {
-        // 解析内容长度（网络字节序转主机字节序）
-        uint32_t body_len = ntohl(net_len);
-
-        /* ✅ 根据解析出的长度动态分配内存，只存储命令内容（不包含4字节头） */
-        char* cmd_packet = (char*)kvs_malloc(body_len + 1); // +1 为了安全补 \0
-        if (!cmd_packet) {
-            printf("[Loader] 错误：内存分配失败。\n");
-            break;
-        }
-
-        // 精准读取 body_len 字节的命令内容（不包含长度头）
-        size_t n = fread(cmd_packet, 1, body_len, file);
-        if (n != body_len) {
-            printf("[Loader] 警告：读取指令内容不完整（期望 %u 字节，实际 %zu 字节），日志可能损坏。\n", body_len, n);
-            kvs_free(cmd_packet);
-            break;
-        }
-        cmd_packet[body_len] = '\0'; // 安全补 \0
-
-        /* ✅ 直接调用协议函数重放完整的RESP命令 */
-        int ret = kvs_protocol(cmd_packet, (int)body_len, NULL);
-
-        kvs_free(cmd_packet);
-
-        if (ret == -1) {
-            printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
-            // 继续处理下一条命令，不退出
-        } else {
-            count++;
-        }
-    }
-
-    fclose(file);
-    printf("[Loader] 二进制日志重放完毕，共恢复 %d 条有效指令。\n", count);
-
-#endif
+    printf("[Loader] 增量日志重放完毕，共恢复 %d 条有效指令。\n", count);
 }
+
 
 int init_kvengine(void) {
     // 创建日志文件（如果不存在）
@@ -1433,7 +1355,7 @@ int main(int argc, char* argv[]) {
     struct timeval start_time, end_time;
     gettimeofday(&start_time, NULL);
 
-    // load_and_replay_commands();
+    load_and_replay_commands();
 
     gettimeofday(&end_time, NULL);
     long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
@@ -1447,7 +1369,7 @@ int main(int argc, char* argv[]) {
     printf("\n");
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
-    load_kv_data();
+    // load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port);

@@ -19,7 +19,7 @@
 #define AOF_IO_URING_QUEUE_DEPTH 128
 
 typedef struct aof_write_req_s {
-    char*  buf;  /* 包含 4 字节长度头 + 完整 RESP 命令的连续缓冲区 */
+    char*  buf;  /* 完整 RESP 命令的连续缓冲区 */
     size_t len;  /* 总长度 */
 } aof_write_req_t;
 
@@ -106,7 +106,6 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
         return 0;
     }
 
-    /* 1. 为写请求与数据缓冲区分配内存 */
     aof_write_req_t* req = (aof_write_req_t*)kvs_malloc(sizeof(aof_write_req_t));
     if (!req) {
         fprintf(stderr, "[io_uring_aof] kvs_malloc req failed, skip async AOF\n");
@@ -114,20 +113,15 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
     }
     memset(req, 0, sizeof(aof_write_req_t));
 
-    /* 4 字节长度头 + 实际 RESP 命令 */
-    size_t total = 4 + len;
-    req->buf     = (char*)kvs_malloc(total);
+    req->buf = (char*)kvs_malloc(len);
     if (!req->buf) {
         fprintf(stderr, "[io_uring_aof] kvs_malloc buf failed, skip async AOF\n");
         kvs_free(req);
         return -1;
     }
-    req->len = total;
+    req->len = len;
 
-    /* 2. 构造 AOF 数据：先写 4 字节网络字节序长度头，再拷贝完整命令 */
-    uint32_t net_len = htonl((uint32_t)len);
-    memcpy(req->buf, &net_len, 4);
-    memcpy(req->buf + 4, cmd, len);
+    memcpy(req->buf, cmd, len);
 
     /* 3. 从 SQ 获取一个条目，准备 write 请求 */
     struct io_uring_sqe* sqe = io_uring_get_sqe(&g_aof_ring);
