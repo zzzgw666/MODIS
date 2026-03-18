@@ -12,9 +12,10 @@ SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c 
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c
-BIG_SEND_CLIENT_SRCS = big_send_client.c
-ARTICLE_CLIENT_SRCS  = article_client.c
-CLIENT_SINGLE_SRCS   = client_single.c
+SINGLE_SEND_CLIENT_SRCS = single_send_client.c
+BATCH_SEND_CLIENT_SRCS  = batch_send_client.c
+ARTICLE_CLIENT_SRCS     = article_client.c
+CLIENT_SINGLE_SRCS      = client_single.c
 
 # 最终生成的目标文件名
 TARGET = kvstore
@@ -23,18 +24,19 @@ TARGET = kvstore
 SUBDIR = ./NtyCo/
 
 # 测试程序的目标文件名
-TESTCASE        = client
-BIG_SEND_CLIENT = big_send_client
-ARTICLE_CLIENT  = article_client
-CLIENT_SINGLE   = client_single
+TESTCASE           = client
+SINGLE_SEND_CLIENT = single_send_client
+BATCH_SEND_CLIENT  = batch_send_client
+ARTICLE_CLIENT     = article_client
+CLIENT_SINGLE      = client_single
 
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
 
 # 默认目标 "all"，执行 `make` 时会运行这个
-# 它依赖于六个子目标：先编译 SUBDIR，然后编译 TARGET，最后编译 TESTCASE、BIG_SEND_CLIENT、ARTICLE_CLIENT 和 CLIENT_SINGLE
-all: $(SUBDIR) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE)
+# 先编译 SUBDIR，然后编译 TARGET，最后编译各客户端
+all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE)
 
 # 如何构建子目录 (SUBDIR)
 # $@ 代表目标名，即 ./NtyCo/
@@ -61,9 +63,12 @@ $(TESTCASE): $(TESTCASE_SRCS)
 	$(CC) -o $@ $^
 
 
-# 如何构建 big_send_client 程序
-# 它只依赖于自己的源文件
-$(BIG_SEND_CLIENT): $(BIG_SEND_CLIENT_SRCS)
+# 如何构建 single_send_client（逐条发送）
+$(SINGLE_SEND_CLIENT): $(SINGLE_SEND_CLIENT_SRCS)
+	$(CC) -o $@ $^
+
+# 如何构建 batch_send_client（打包批量发送）
+$(BATCH_SEND_CLIENT): $(BATCH_SEND_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
 
@@ -91,6 +96,6 @@ $(CLIENT_SINGLE): $(CLIENT_SINGLE_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(BIG_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) \
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
 		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/*

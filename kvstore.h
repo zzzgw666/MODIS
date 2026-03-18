@@ -9,7 +9,7 @@
 #include <stdint.h>    // 必须！定义了 uint32_t
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
 
-#define ENABLE_MEM_LEAK_CHECK 1
+#define ENABLE_MEM_LEAK_CHECK 0
 
 #define REPLICATION_MASTER  1
 #define REPLICATION_SLAVE   0

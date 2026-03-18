@@ -129,7 +129,8 @@ int recv_cb(int fd) {
     struct conn* c = &conn_list[fd];
     int count;
     count = recv(fd, buffer, BUFFER_LENGTH, 0); // 改为使用 actual_need
-
+    // printf("buffer: %.*s\n", count, buffer);
+    
     if (count == 0) {
         // 客户端断开连接
         // printf("client disconnect: %d\n", fd);

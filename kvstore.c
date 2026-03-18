@@ -1397,7 +1397,7 @@ int main(int argc, char* argv[]) {
     printf("\n");
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
-    // load_kv_data();
+    load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port);
