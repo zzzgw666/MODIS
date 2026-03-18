@@ -218,60 +218,104 @@ int kvs_array_exsit(kvs_array_t *inst, char *key) {
 }
 
 
-/**
- * @brief 方案1：将数组中的所有键值对以RESP格式写入持久化文件，每对KV前加4字节长度头
- *
- * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
- * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
- */
-int kvs_array_load_in_file(kvs_array_t *inst) {
-    if (inst == NULL) {
-        return -1;
-    }
+// /**
+//  * @brief 方案1：将数组中的所有键值对以RESP格式写入持久化文件，每对KV前加4字节长度头
+//  *
+//  * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+//  * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
+//  */
+// int kvs_array_load_in_file(kvs_array_t *inst) {
+//     if (inst == NULL) {
+//         return -1;
+//     }
     
-    // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
-    if (file == NULL) {
-        perror("无法打开或创建全量持久化文件");
-        return -1;
+//     // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
+//     FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+//     if (file == NULL) {
+//         perror("无法打开或创建全量持久化文件");
+//         return -1;
+//     }
+
+//     int write_count = 0;
+
+//     // 遍历数组，将所有有效的键值对写入文件
+//     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
+//         // 跳过空槽位
+//         if (inst->table[i].key == NULL || inst->table[i].value == NULL) {
+//             continue;
+//         }
+
+//         // 1. 获取 Key 和 Value 的完整长度（使用 get_sub_string_totalLength）
+//         int key_total_len = get_sub_string_totalLength(inst->table[i].key);
+//         int value_total_len = get_sub_string_totalLength(inst->table[i].value);
+
+//         // 安全检查
+//         if (key_total_len <= 0 || value_total_len <= 0) {
+//             fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
+//             continue;
+//         }
+
+//         // 2. 计算这对KV的总长度（不包括4字节头）
+//         uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
+
+//         // 3. 写入4字节长度头（网络字节序）
+//         uint32_t net_kv_len = htonl(kv_pair_len);
+//         fwrite(&net_kv_len, 1, 4, file);
+
+//         // 4. 将 Key 的完整RESP字符串写入文件
+//         fwrite(inst->table[i].key, 1, key_total_len, file);
+
+//         // 5. 紧接着，将 Value 的完整RESP字符串写入文件
+//         fwrite(inst->table[i].value, 1, value_total_len, file);
+
+//         write_count++;
+//     }
+
+//     fclose(file);
+//     // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
+//     return 0;
+// }
+
+
+kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst) {
+    if (inst == NULL || inst->table == NULL) {
+        return NULL;
     }
 
-    int write_count = 0;
+    kvs_collection_t* collection = (kvs_collection_t*)kvs_malloc(sizeof(kvs_collection_t));
+    if (collection == NULL) {
+        return NULL;
+    }
+    memset(collection, 0, sizeof(kvs_collection_t));
 
-    // 遍历数组，将所有有效的键值对写入文件
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
-        // 跳过空槽位
         if (inst->table[i].key == NULL || inst->table[i].value == NULL) {
             continue;
         }
 
-        // 1. 获取 Key 和 Value 的完整长度（使用 get_sub_string_totalLength）
-        int key_total_len = get_sub_string_totalLength(inst->table[i].key);
-        int value_total_len = get_sub_string_totalLength(inst->table[i].value);
-
-        // 安全检查
-        if (key_total_len <= 0 || value_total_len <= 0) {
-            fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
-            continue;
+        kvs_pair_t* pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
+        if (pair == NULL) {
+            kvs_pair_t* cleanup = collection->table;
+            while (cleanup != NULL) {
+                kvs_pair_t* temp = cleanup;
+                cleanup = cleanup->next;
+                kvs_free(temp);
+            }
+            kvs_free(collection);
+            return NULL;
         }
 
-        // 2. 计算这对KV的总长度（不包括4字节头）
-        uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
-
-        // 3. 写入4字节长度头（网络字节序）
-        uint32_t net_kv_len = htonl(kv_pair_len);
-        fwrite(&net_kv_len, 1, 4, file);
-
-        // 4. 将 Key 的完整RESP字符串写入文件
-        fwrite(inst->table[i].key, 1, key_total_len, file);
-
-        // 5. 紧接着，将 Value 的完整RESP字符串写入文件
-        fwrite(inst->table[i].value, 1, value_total_len, file);
-
-        write_count++;
+        pair->key = inst->table[i].key;
+        pair->value = inst->table[i].value;
+        pair->next = collection->table;
+        collection->table = pair;
+        collection->count++;
     }
 
-    fclose(file);
-    // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
-    return 0;
+    if (collection->count == 0) {
+        kvs_free(collection);
+        return NULL;
+    }
+
+    return collection;
 }

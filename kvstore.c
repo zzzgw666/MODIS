@@ -274,7 +274,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_SAVE:
-            ret = kvs_array_load_in_file(&global_array);
+            ret = kvs_snapshot_save();
             if (ret < 0)
                 length = kvs_build_response(response, "$5\r\nERROR\r\n", 7);
             else
@@ -339,7 +339,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_RSAVE:
-            ret = kvs_rbtree_load_in_file(&global_rbtree);
+            ret = kvs_snapshot_save();
             if (ret < 0)
                 length = kvs_build_response(response, "$5\r\nERROR\r\n", 7);
             else
@@ -399,7 +399,7 @@ int kvs_filter_protocol(char** tokens, int count, char** response, int value_len
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_HSAVE:
-            ret = kvs_hash_load_in_file(&global_hash);
+            ret = kvs_snapshot_save();
             if (ret < 0)
                 length = kvs_build_response(response, "$5\r\nERROR\r\n", 11);
             else
@@ -1042,106 +1042,166 @@ int kvs_protocol_batch_wrapper(char* msg, int* used_length, char** response) {
 
 #if KVS_FULL_PERSISTENCE
 
+
+
+int kvs_snapshot_save() {
+    kvs_collection_t* collection = NULL;
+
+#if (USE_STRUCTURE == ENABLE_RBTREE)
+    collection = kvs_rbtree_collect_data(&global_rbtree);
+#elif (USE_STRUCTURE == ENABLE_ARRAY)
+    collection = kvs_array_collect_data(&global_array);
+#elif (USE_STRUCTURE == ENABLE_HASH)
+    collection = kvs_hash_collect_data(&global_hash);
+#endif
+
+    /* collection == NULL 说明数据结构为空，写零字节覆盖旧快照即可 */
+    if (collection == NULL) {
+        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        if (file == NULL) {
+            return -1;
+        }
+        fclose(file);
+        return 0;
+    }
+
+    /* 第一遍遍历链表：计算所有 key+value 的总字节数 */
+    size_t total_len = 0;
+    kvs_pair_t* cur = collection->table;
+    while (cur != NULL) {
+        int key_len = get_sub_string_totalLength(cur->key);
+        int value_len = get_sub_string_totalLength(cur->value);
+        if (key_len > 0 && value_len > 0) {
+            total_len += (size_t)key_len + (size_t)value_len;
+        }
+        cur = cur->next;
+    }
+
+    /* total_len == 0 说明所有KV都无效，同样写空文件覆盖旧快照 */
+    if (total_len == 0) {
+        kvs_pair_t* cleanup = collection->table;
+        while (cleanup != NULL) {
+            kvs_pair_t* temp = cleanup;
+            cleanup = cleanup->next;
+            kvs_free(temp);
+        }
+        kvs_free(collection);
+        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        if (file == NULL) {
+            return -1;
+        }
+        fclose(file);
+        return 0;
+    }
+
+    /* 分配连续缓冲区 */
+    char* buf = (char*)kvs_malloc(total_len);
+    if (buf == NULL) {
+        kvs_pair_t* cleanup = collection->table;
+        while (cleanup != NULL) {
+            kvs_pair_t* temp = cleanup;
+            cleanup = cleanup->next;
+            kvs_free(temp);
+        }
+        kvs_free(collection);
+        return -1;
+    }
+
+    /* 第二遍遍历链表：把数据紧挨着拷贝进连续缓冲区，同时释放链表节点 */
+    char* dest = buf;
+    cur = collection->table;
+    while (cur != NULL) {
+        int key_len = get_sub_string_totalLength(cur->key);
+        int value_len = get_sub_string_totalLength(cur->value);
+        if (key_len > 0 && value_len > 0) {
+            memcpy(dest, cur->key, key_len);
+            dest += key_len;
+            memcpy(dest, cur->value, value_len);
+            dest += value_len;
+        }
+        kvs_pair_t* temp = cur;
+        cur = cur->next;
+        kvs_free(temp);
+    }
+    kvs_free(collection);
+
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+    if (file == NULL) {
+        kvs_free(buf);
+        return -1;
+    }
+    fwrite(buf, 1, total_len, file);
+    fclose(file);
+    kvs_free(buf);
+
+
+    return 0;
+}
+
+
+
+
 /**
+ * 
  * @brief 方案1：从带4字节长度头的RESP格式快照文件加载数据
  *
  * 读取格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
  */
 void load_kv_data() {
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "rb");
-    if (file == NULL) {
-        printf("[Snapshot-Loader-方案1] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
+    int fd = open(LOG_FILE_FULL_PERSISTENCE, O_RDONLY);
+    if (fd < 0) {
+        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
         return;
     }
 
-    printf("[Snapshot-Loader-方案1] 正在从RESP格式快照（带长度头）'%s' 逐条恢复数据...\n", LOG_FILE_FULL_PERSISTENCE);
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        perror("[Snapshot-Loader] 获取快照文件大小失败");
+        close(fd);
+        return;
+    }
 
+    if (st.st_size == 0) {
+        printf("[Snapshot-Loader] 快照文件 '%s' 为空，跳过加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        close(fd);
+        return;
+    }
+
+    size_t file_size = (size_t)st.st_size;
+    void* map_base = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map_base == MAP_FAILED) {
+        perror("[Snapshot-Loader] mmap 快照文件失败");
+        close(fd);
+        return;
+    }
+
+    char* cursor = (char*)map_base;
+    char* end = cursor + file_size;
     int count = 0;
-    uint32_t net_kv_len;
 
-    // 循环直到文件末尾
-    while (1) {
-        // 1. 读取4字节长度头
-        if (fread(&net_kv_len, 1, 4, file) != 4) {
-            // 读不到4字节，说明到达文件末尾
+    while (cursor < end) {
+        /* 解析 Key */
+        int key_len = get_sub_string_totalLength(cursor);
+        if (key_len <= 0 || cursor + key_len > end) {
+            fprintf(stderr, "[Snapshot-Loader] 文件损坏：无法解析Key。\n");
             break;
         }
+        char* key = cursor;
+        cursor += key_len;
 
-        // 2. 解析这对KV的总长度（网络字节序转主机字节序）
-        uint32_t kv_pair_len = ntohl(net_kv_len);
-
-        if (kv_pair_len == 0 || kv_pair_len > 10485760) { // 最大10MB，防止异常
-            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无效的长度 %u。\n", kv_pair_len);
+        /* 解析 Value */
+        if (cursor >= end) {
+            fprintf(stderr, "[Snapshot-Loader] 文件损坏：Key后没有Value数据。\n");
             break;
         }
-
-        // 3. 分配内存并读取完整的KV对数据
-        char* kv_pair_buf = (char*)kvs_malloc(kv_pair_len + 1);
-        if (kv_pair_buf == NULL) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 为KV对分配内存失败（需要 %u 字节）。\n", kv_pair_len);
+        int value_len = get_sub_string_totalLength(cursor);
+        if (value_len <= 0 || cursor + value_len > end) {
+            fprintf(stderr, "[Snapshot-Loader] 文件损坏：无法解析Value。\n");
             break;
         }
+        char* value = cursor;
+        cursor += value_len;
 
-        size_t n = fread(kv_pair_buf, 1, kv_pair_len, file);
-        if (n != kv_pair_len) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏，无法读取完整的KV对（期望 %u 字节，实际 %zu 字节）。\n", kv_pair_len, n);
-            kvs_free(kv_pair_buf);
-            break;
-        }
-        kv_pair_buf[kv_pair_len] = '\0'; // 安全补 \0
-
-        // 4. 从KV对数据中解析出Key和Value
-        char* key_ptr = kv_pair_buf;
-
-        // 4.1 解析Key的长度
-        int key_total_len = get_sub_string_totalLength(key_ptr);
-        if (key_total_len <= 0 || key_total_len > (int)kv_pair_len) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无法解析Key头。\n");
-            kvs_free(kv_pair_buf);
-            break;
-        }
-
-        // 4.2 分配Key内存并复制
-        char* key = (char*)kvs_malloc(key_total_len + 1);
-        if (key == NULL) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 为Key分配内存失败。\n");
-            kvs_free(kv_pair_buf);
-            break;
-        }
-        memcpy(key, key_ptr, key_total_len);
-        key[key_total_len] = '\0';
-
-        // 4.3 解析Value（紧跟在Key后面）
-        char* value_ptr = key_ptr + key_total_len;
-        int remaining_len = (int)kv_pair_len - key_total_len;
-
-        if (remaining_len <= 0) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：Key后没有Value数据。\n");
-            kvs_free(kv_pair_buf);
-            kvs_free(key);
-            break;
-        }
-
-        int value_total_len = get_sub_string_totalLength(value_ptr);
-        if (value_total_len <= 0 || value_total_len != remaining_len) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 文件损坏：无法解析Value头或长度不匹配（期望 %d，实际 %d）。\n", remaining_len, value_total_len);
-            kvs_free(kv_pair_buf);
-            kvs_free(key);
-            break;
-        }
-
-        // 4.4 分配Value内存并复制
-        char* value = (char*)kvs_malloc(value_total_len + 1);
-        if (value == NULL) {
-            fprintf(stderr, "[Snapshot-Loader-方案1] 为Value分配内存失败。\n");
-            kvs_free(kv_pair_buf);
-            kvs_free(key);
-            break;
-        }
-        memcpy(value, value_ptr, value_total_len);
-        value[value_total_len] = '\0';
-
-        // 5. 根据 USE_STRUCTURE 宏选择插入到红黑树或数组
         int ret = -1;
 #if (USE_STRUCTURE == ENABLE_RBTREE)
         ret = kvs_rbtree_set(&global_rbtree, key, value, 0);
@@ -1149,26 +1209,16 @@ void load_kv_data() {
         ret = kvs_array_set(&global_array, key, value);
 #elif (USE_STRUCTURE == ENABLE_HASH)
         ret = kvs_hash_set(&global_hash, key, value);
-#else
-        fprintf(stderr, "[Snapshot-Loader-方案1] 未知的数据结构类型。\n");
-        kvs_free(kv_pair_buf);
-        kvs_free(key);
-        kvs_free(value);
-        break;
 #endif
 
         if (ret == 0) {
             count++;
         }
-
-        // 6. 释放临时内存，因为 set 函数已创建副本
-        kvs_free(kv_pair_buf);
-        kvs_free(key);
-        kvs_free(value);
     }
 
-    fclose(file);
-    printf("[Snapshot-Loader-方案1] 加载完毕，共从RESP格式快照恢复 %d 条记录。\n", count);
+    munmap(map_base, file_size);
+    close(fd);
+    printf("[Snapshot-Loader] 加载完毕，共从快照恢复 %d 条记录。\n", count);
 }
 
 #endif

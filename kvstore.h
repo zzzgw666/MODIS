@@ -31,13 +31,36 @@
  */
 
 #define ENABLE_AOF 1
-#define ENABLE_IO_URING_AOF 0
+#define ENABLE_IO_URING_AOF 1
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 
 extern int reactor_start(unsigned short port);
 extern int proactor_start(unsigned short port);
 extern int ntyco_start(unsigned short port);
+
+
+
+#define KVS_FULL_PERSISTENCE 1
+
+#if KVS_FULL_PERSISTENCE
+
+typedef struct kvs_pair_s{
+    char *key;
+    char *value;
+	struct kvs_pair_s *next;
+} kvs_pair_t;
+
+
+typedef struct kvs_pair_collection_s{
+    kvs_pair_t *table;
+    int count;
+}kvs_collection_t;
+
+int kvs_snapshot_save();
+void load_kv_data();
+
+#endif
 
 
 #define ENABLE_ARRAY		1
@@ -69,7 +92,8 @@ char *kvs_array_get(kvs_array_t *inst, char *key);
 int kvs_array_del(kvs_array_t *inst, char *key);
 int kvs_array_mod(kvs_array_t *inst, char *key, char *value);
 int kvs_array_exsit(kvs_array_t *inst,char *key);
-int kvs_array_load_in_file(kvs_array_t *inst);
+// int kvs_array_load_in_file(kvs_array_t *inst);
+kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
 #endif
 
 
@@ -119,7 +143,8 @@ int kvs_rbtree_del(kvs_rbtree_t *inst, char *key);
 int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value, int value_length);
 
 int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key);
-
+// int kvs_rbtree_load_in_file(rbtree* T);
+kvs_collection_t* kvs_rbtree_collect_data(rbtree* T);
 #endif
 
 
@@ -157,8 +182,8 @@ typedef struct hashtable_s {
 } hashtable_t;
 
 typedef struct hashtable_s kvs_hash_t;
-
-int kvs_hash_load_in_file(hashtable_t *hash);
+kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash);
+// int kvs_hash_load_in_file(hashtable_t *hash);
 int kvs_hash_set(hashtable_t* hash, char* key, char* value);
 char* kvs_hash_get(hashtable_t* hash, char* key);
 int kvs_hash_mod(hashtable_t* hash, char* key, char* value);
@@ -194,26 +219,7 @@ typedef struct msg_buffer_s{
 } msg_buffer_t;
 
 
-#define KVS_FULL_PERSISTENCE 1
 
-#if KVS_FULL_PERSISTENCE
-
-typedef struct kvs_pair_s{
-    char *key;
-    char *value;
-	struct kvs_pair_s *next;
-} kvs_pair_t;
-
-
-typedef struct kvs_pair_collection_s{
-    kvs_pair_t *table;
-    int count;
-}kvs_collection_t;
-
-int kvs_rbtree_load_in_file(rbtree* T);
-void load_kv_data();
-
-#endif
 
 
 /* ======================= io_uring AOF 接口（仅在开启宏时可见） ======================= */

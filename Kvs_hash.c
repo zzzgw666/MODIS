@@ -287,105 +287,148 @@ int kvs_hash_count(hashtable_t *hash) {
     return hash->count;
 }
 
-
-/**
- * @brief 方案1：将哈希表中的所有键值对以RESP格式写入持久化文件，每对KV前加4字节长度头
- *
- * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
- * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
- */
-int kvs_hash_load_in_file(hashtable_t *hash) {
-    if (hash == NULL) {
-        return -1;
-    }
-    
-    // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
-    if (file == NULL) {
-        perror("无法打开或创建全量持久化文件");
-        return -1;
+kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash) {
+    if (hash == NULL || hash->nodes == NULL) {
+        return NULL;
     }
 
-    // 临时容器，用于在遍历时收集节点
-    kvs_collection_t collection;
-    memset(&collection, 0, sizeof(kvs_collection_t));
+    kvs_collection_t* collection = (kvs_collection_t*)kvs_malloc(sizeof(kvs_collection_t));
+    if (collection == NULL) {
+        return NULL;
+    }
+    memset(collection, 0, sizeof(kvs_collection_t));
 
-    // 1. 遍历哈希表的所有槽位，将所有节点指针存入临时链表
     for (int i = 0; i < hash->max_slots; i++) {
         hashnode_t *node = hash->nodes[i];
-        
-        // 遍历当前槽位的链表
+
         while (node != NULL) {
-            // 将当前节点添加到临时链表（只保存 key 和 value 指针，不复制）
             kvs_pair_t *pair = (kvs_pair_t *)kvs_malloc(sizeof(kvs_pair_t));
             if (pair == NULL) {
-                // 内存分配失败，清理已收集的节点
-                kvs_pair_t *cleanup = collection.table;
+                kvs_pair_t *cleanup = collection->table;
                 while (cleanup != NULL) {
                     kvs_pair_t *temp = cleanup;
                     cleanup = cleanup->next;
                     kvs_free(temp);
                 }
-                fclose(file);
-                return -1;
+                kvs_free(collection);
+                return NULL;
             }
-            
+
             pair->key = node->key;
             pair->value = node->value;
-            pair->next = collection.table;
-            collection.table = pair;
-            collection.count++;
-            
+            pair->next = collection->table;
+            collection->table = pair;
+            collection->count++;
+
             node = node->next;
         }
     }
 
-    // printf("[Snapshot-方案1] 开始将 %d 条记录以RESP格式（带长度头）写入到 %s ...\n", collection.count, LOG_FILE_FULL_PERSISTENCE);
-
-    kvs_pair_t* current = collection.table;
-    int write_count = 0;
-
-    while (current != NULL) {
-        // 2. 获取 Key 和 Value 的完整长度
-        int key_total_len = get_sub_string_totalLength(current->key);
-        int value_total_len = get_sub_string_totalLength(current->value);
-
-        // 安全检查
-        if (key_total_len <= 0 || value_total_len <= 0) {
-            fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
-            current = current->next;
-            continue;
-        }
-
-        // 3. 计算这对KV的总长度（不包括4字节头）
-        uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
-
-        // 4. 写入4字节长度头（网络字节序）
-        uint32_t net_kv_len = htonl(kv_pair_len);
-        fwrite(&net_kv_len, 1, 4, file);
-
-        // 5. 将 Key 的完整RESP字符串写入文件
-        fwrite(current->key, 1, key_total_len, file);
-
-        // 6. 紧接着，将 Value 的完整RESP字符串写入文件
-        fwrite(current->value, 1, value_total_len, file);
-
-        write_count++;
-        current = current->next;
+    if (collection->count == 0) {
+        kvs_free(collection);
+        return NULL;
     }
 
-    // 7. 释放临时链表容器（但不释放key/value本身，因为它们属于哈希表）
-    kvs_pair_t* cleanup_node = collection.table;
-    while (cleanup_node != NULL) {
-        kvs_pair_t* temp = cleanup_node;
-        cleanup_node = cleanup_node->next;
-        kvs_free(temp);
-    }
-
-    fclose(file);
-    // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
-    return 0;
+    return collection;
 }
+// /**
+//  * @brief 方案1：将哈希表中的所有键值对以RESP格式写入持久化文件，每对KV前加4字节长度头
+//  *
+//  * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+//  * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
+//  */
+// int kvs_hash_load_in_file(hashtable_t *hash) {
+//     if (hash == NULL) {
+//         return -1;
+//     }
+    
+//     // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
+//     FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+//     if (file == NULL) {
+//         perror("无法打开或创建全量持久化文件");
+//         return -1;
+//     }
+
+//     // 临时容器，用于在遍历时收集节点
+//     kvs_collection_t collection;
+//     memset(&collection, 0, sizeof(kvs_collection_t));
+
+//     // 1. 遍历哈希表的所有槽位，将所有节点指针存入临时链表
+//     for (int i = 0; i < hash->max_slots; i++) {
+//         hashnode_t *node = hash->nodes[i];
+        
+//         // 遍历当前槽位的链表
+//         while (node != NULL) {
+//             // 将当前节点添加到临时链表（只保存 key 和 value 指针，不复制）
+//             kvs_pair_t *pair = (kvs_pair_t *)kvs_malloc(sizeof(kvs_pair_t));
+//             if (pair == NULL) {
+//                 // 内存分配失败，清理已收集的节点
+//                 kvs_pair_t *cleanup = collection.table;
+//                 while (cleanup != NULL) {
+//                     kvs_pair_t *temp = cleanup;
+//                     cleanup = cleanup->next;
+//                     kvs_free(temp);
+//                 }
+//                 fclose(file);
+//                 return -1;
+//             }
+            
+//             pair->key = node->key;
+//             pair->value = node->value;
+//             pair->next = collection.table;
+//             collection.table = pair;
+//             collection.count++;
+            
+//             node = node->next;
+//         }
+//     }
+
+//     // printf("[Snapshot-方案1] 开始将 %d 条记录以RESP格式（带长度头）写入到 %s ...\n", collection.count, LOG_FILE_FULL_PERSISTENCE);
+
+//     kvs_pair_t* current = collection.table;
+//     int write_count = 0;
+
+//     while (current != NULL) {
+//         // 2. 获取 Key 和 Value 的完整长度
+//         int key_total_len = get_sub_string_totalLength(current->key);
+//         int value_total_len = get_sub_string_totalLength(current->value);
+
+//         // 安全检查
+//         if (key_total_len <= 0 || value_total_len <= 0) {
+//             fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
+//             current = current->next;
+//             continue;
+//         }
+
+//         // 3. 计算这对KV的总长度（不包括4字节头）
+//         uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
+
+//         // 4. 写入4字节长度头（网络字节序）
+//         uint32_t net_kv_len = htonl(kv_pair_len);
+//         fwrite(&net_kv_len, 1, 4, file);
+
+//         // 5. 将 Key 的完整RESP字符串写入文件
+//         fwrite(current->key, 1, key_total_len, file);
+
+//         // 6. 紧接着，将 Value 的完整RESP字符串写入文件
+//         fwrite(current->value, 1, value_total_len, file);
+
+//         write_count++;
+//         current = current->next;
+//     }
+
+//     // 7. 释放临时链表容器（但不释放key/value本身，因为它们属于哈希表）
+//     kvs_pair_t* cleanup_node = collection.table;
+//     while (cleanup_node != NULL) {
+//         kvs_pair_t* temp = cleanup_node;
+//         cleanup_node = cleanup_node->next;
+//         kvs_free(temp);
+//     }
+
+//     fclose(file);
+//     // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
+//     return 0;
+// }
 #if 0
 
 int main(){

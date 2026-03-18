@@ -11,6 +11,9 @@
 #define SERVER_PORT     2000
 #define RECV_BUF_SIZE   4096
 
+#define MODE_INCREMENT  1
+#define MODE_DECREMENT  2
+
 /* ========== RESP 协议构建 ========== */
 
 int build_bulk_string(char *buf, const char *str) {
@@ -20,17 +23,19 @@ int build_bulk_string(char *buf, const char *str) {
 
 int build_resp_cmd(char *buf, const char *cmd, const char *key, const char *value) {
     int offset = 0;
-    int argc = 1;
-    if (key != NULL) argc++;
-    if (value != NULL) argc++;
+    int argc = (value != NULL) ? 3 : 2;
 
     offset += sprintf(buf + offset, "*%d\r\n", argc);
     offset += build_bulk_string(buf + offset, cmd);
-    if (key != NULL)
-        offset += build_bulk_string(buf + offset, key);
-    if (value != NULL)
+    offset += build_bulk_string(buf + offset, key);
+    if (value != NULL) {
         offset += build_bulk_string(buf + offset, value);
+    }
     return offset;
+}
+
+int build_save_cmd(char *buf) {
+    return sprintf(buf, "*1\r\n$4\r\nSAVE\r\n");
 }
 
 /* ========== 网络收发 ========== */
@@ -76,41 +81,54 @@ int send_one_cmd(int sockfd, const char *cmd_buf, int cmd_len, int idx, int verb
 void print_usage(const char *prog) {
     printf("Usage: %s [options]\n\n", prog);
     printf("Options:\n");
-    printf("  -n TOTAL       Total SET commands to send          [default: 100]\n");
-    printf("  -s INTERVAL    Send SAVE every INTERVAL SETs       [default: 0 = no SAVE]\n");
-    printf("  -p PORT        Server port                         [default: %d]\n", SERVER_PORT);
-    printf("  -v             Verbose: print each response\n");
-    printf("  -h             Show this help\n");
+    printf("  -m inc|dec   Mode: increment or decrement  [default: inc]\n");
+    printf("  -c COUNT     Total commands, must be multiple of 5 [default: 25]\n");
+    printf("  -p PORT      Server port                   [default: %d]\n", SERVER_PORT);
+    printf("  -s INTERVAL  Send SAVE every N commands    [default: 0 = off]\n");
+    printf("  -v           Verbose: print each response\n");
+    printf("  -h           Show this help\n");
     printf("\n");
-    printf("Example:\n");
-    printf("  %s -n 100 -s 20 -p 2000\n", prog);
-    printf("    Send 100 SETs, trigger SAVE every 20 SETs (5 SAVEs total)\n");
+    printf("Increment group i (5 cmds):\n");
+    printf("  SET zz{i} zzzgw{i}      SET zz{i+1} zzzgw{i+1}\n");
+    printf("  MOD zz{i} yjx{i}        MOD zz{i+1} yjx{i+1}\n");
+    printf("  DEL zz{i+1}\n");
     printf("\n");
-    printf("  %s -n 100 -s 0 -p 2000\n", prog);
-    printf("    Send 100 SETs, no SAVE at all (baseline performance)\n");
+    printf("Decrement group i (5 cmds):\n");
+    printf("  MOD zz{i} yjx{i}        MOD zz{i+1} yjx{i+1}\n");
+    printf("  DEL zz{i}               SET zz{i+1} zzzgw{i+1}\n");
+    printf("  DEL zz{i+1}\n");
 }
 
 /* ========== main ========== */
 
 int main(int argc, char **argv) {
 
-    int total    = 100;
-    int interval = 0;
-    int port     = SERVER_PORT;
-    int verbose  = 0;
+    int mode          = MODE_INCREMENT;
+    int count         = 25;
+    int port          = SERVER_PORT;
+    int verbose       = 0;
+    int save_interval = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
             print_usage(argv[0]);
             return 0;
-        } else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) {
-            total = atoi(argv[++i]);
-            if (total <= 0) { fprintf(stderr, "Error: total must be > 0\n"); return 1; }
-        } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
-            interval = atoi(argv[++i]);
-            if (interval < 0) { fprintf(stderr, "Error: interval must be >= 0\n"); return 1; }
+        } else if (strcmp(argv[i], "-m") == 0 && i + 1 < argc) {
+            i++;
+            if (strcmp(argv[i], "inc") == 0)       mode = MODE_INCREMENT;
+            else if (strcmp(argv[i], "dec") == 0)   mode = MODE_DECREMENT;
+            else {
+                fprintf(stderr, "Error: unknown mode '%s', use inc or dec\n", argv[i]);
+                return 1;
+            }
+        } else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) {
+            count = atoi(argv[++i]);
+            if (count <= 0) { fprintf(stderr, "Error: count must be > 0\n"); return 1; }
         } else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "-s") == 0 && i + 1 < argc) {
+            save_interval = atoi(argv[++i]);
+            if (save_interval < 0) { fprintf(stderr, "Error: save interval must be >= 0\n"); return 1; }
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
         } else {
@@ -119,17 +137,20 @@ int main(int argc, char **argv) {
         }
     }
 
-    int save_count = (interval > 0) ? (total / interval) + (total % interval != 0 ? 1 : 0) : 0;
-    int total_cmds = total + save_count;
+    if (count % 5 != 0) {
+        fprintf(stderr, "Error: count (%d) must be a multiple of 5\n", count);
+        return 1;
+    }
+
+    int groups = count / 5;
 
     printf("========================================\n");
-    printf("[Client] SAVE performance test\n");
-    printf("  SET count:     %d\n", total);
-    printf("  SAVE interval: %s\n", interval > 0 ? "" : "disabled (no SAVE)");
-    if (interval > 0)
-        printf("                 every %d SETs (expect %d SAVEs)\n", interval, save_count);
-    printf("  Total cmds:    %d\n", total_cmds);
-    printf("  Server:        %s:%d\n", SERVER_IP, port);
+    printf("[Client] kvstore benchmark\n");
+    printf("  Mode:   %s\n", mode == MODE_INCREMENT ? "INCREMENT (inc)" : "DECREMENT (dec)");
+    printf("  Count:  %d commands (%d groups x 5)\n", count, groups);
+    printf("  Server: %s:%d\n", SERVER_IP, port);
+    printf("  SAVE:   %s\n", save_interval > 0 ? "every" : "off (only final)");
+    if (save_interval > 0) printf("          every %d commands\n", save_interval);
     printf("========================================\n\n");
 
     /* ---- 建立连接 ---- */
@@ -150,96 +171,103 @@ int main(int argc, char **argv) {
 
     /* ---- 发送命令 ---- */
     char cmd_buf[512];
-    char key[32], val[32];
+    char key1[32], key2[32], val[32];
     int cmd_len;
-    int idx         = 0;
-    int set_count   = 0;
-    int actual_save = 0;
-    int errors      = 0;
+    int idx           = 0;
+    int errors        = 0;
+    int since_save    = 0;
+    int save_count    = 0;
 
-    long total_set_us  = 0;
-    long total_save_us = 0;
-
-    struct timeval t_start, t_end, cmd_start, cmd_end;
+    struct timeval t_start, t_end;
     gettimeofday(&t_start, NULL);
 
-    for (int i = 1; i <= total; i++) {
+    for (int g = 1; g <= groups; g++) {
 
-        snprintf(key, sizeof(key), "zz%d", i);
-        snprintf(val, sizeof(val), "zzzgw%d", i);
+        snprintf(key1, sizeof(key1), "zz%d", g);
+        snprintf(key2, sizeof(key2), "zz%d", g + 1);
 
-        /* ---- 发送 SET ---- */
-        gettimeofday(&cmd_start, NULL);
-        cmd_len = build_resp_cmd(cmd_buf, "SET", key, val);
-        if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
-        gettimeofday(&cmd_end, NULL);
-
-        total_set_us += (cmd_end.tv_sec - cmd_start.tv_sec) * 1000000L
-                      + (cmd_end.tv_usec - cmd_start.tv_usec);
-        set_count++;
-
-        /* ---- 每 interval 条 SET 后发一次 SAVE ---- */
-        if (interval > 0 && i % interval == 0) {
-            gettimeofday(&cmd_start, NULL);
-            cmd_len = build_resp_cmd(cmd_buf, "SAVE", NULL, NULL);
+        if (mode == MODE_INCREMENT) {
+            snprintf(val, sizeof(val), "zzzgw%d", g);
+            cmd_len = build_resp_cmd(cmd_buf, "SET", key1, val);
             if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
-            gettimeofday(&cmd_end, NULL);
+            since_save++;
 
-            long save_us = (cmd_end.tv_sec - cmd_start.tv_sec) * 1000000L
-                         + (cmd_end.tv_usec - cmd_start.tv_usec);
-            total_save_us += save_us;
-            actual_save++;
+            snprintf(val, sizeof(val), "zzzgw%d", g + 1);
+            cmd_len = build_resp_cmd(cmd_buf, "SET", key2, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
 
-            if (verbose)
-                printf("  >> SAVE #%d after SET %d (took %ld us)\n", actual_save, i, save_us);
+            snprintf(val, sizeof(val), "yjx%d", g);
+            cmd_len = build_resp_cmd(cmd_buf, "MOD", key1, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            snprintf(val, sizeof(val), "yjx%d", g + 1);
+            cmd_len = build_resp_cmd(cmd_buf, "MOD", key2, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            cmd_len = build_resp_cmd(cmd_buf, "DEL", key2, NULL);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+        } else {
+            snprintf(val, sizeof(val), "yjx%d", g);
+            cmd_len = build_resp_cmd(cmd_buf, "MOD", key1, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            snprintf(val, sizeof(val), "yjx%d", g + 1);
+            cmd_len = build_resp_cmd(cmd_buf, "MOD", key2, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            cmd_len = build_resp_cmd(cmd_buf, "DEL", key1, NULL);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            snprintf(val, sizeof(val), "zzzgw%d", g + 1);
+            cmd_len = build_resp_cmd(cmd_buf, "SET", key2, val);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+
+            cmd_len = build_resp_cmd(cmd_buf, "DEL", key2, NULL);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; break; }
+            since_save++;
+        }
+
+        /* 周期性 SAVE */
+        if (save_interval > 0 && since_save >= save_interval) {
+            cmd_len = build_save_cmd(cmd_buf);
+            if (verbose) printf("[SAVE] after %d commands (total sent: %d)\n", since_save, idx);
+            if (send_one_cmd(sockfd, cmd_buf, cmd_len, idx, verbose) < 0) { errors++; break; }
+            since_save = 0;
+            save_count++;
         }
     }
 
-    /* ---- 最后一批不满 interval 的，也补一次 SAVE ---- */
-    if (interval > 0 && errors == 0 && total % interval != 0) {
-        gettimeofday(&cmd_start, NULL);
-        cmd_len = build_resp_cmd(cmd_buf, "SAVE", NULL, NULL);
-        if (send_one_cmd(sockfd, cmd_buf, cmd_len, ++idx, verbose) < 0) { errors++; }
-        gettimeofday(&cmd_end, NULL);
-
-        long save_us = (cmd_end.tv_sec - cmd_start.tv_sec) * 1000000L
-                     + (cmd_end.tv_usec - cmd_start.tv_usec);
-        total_save_us += save_us;
-        actual_save++;
-
-        if (verbose)
-            printf("  >> SAVE #%d (final, took %ld us)\n", actual_save, save_us);
+    /* 收尾 SAVE：只要最后还有未 SAVE 的命令就补一次 */
+    if (since_save > 0 && errors == 0) {
+        cmd_len = build_save_cmd(cmd_buf);
+        if (verbose) printf("[SAVE] final (%d commands since last save)\n", since_save);
+        if (send_one_cmd(sockfd, cmd_buf, cmd_len, idx, verbose) < 0) { errors++; }
+        save_count++;
     }
 
     gettimeofday(&t_end, NULL);
-    long elapsed_us = (t_end.tv_sec - t_start.tv_sec) * 1000000L
-                    + (t_end.tv_usec - t_start.tv_usec);
-    long elapsed_ms = elapsed_us / 1000;
+    long elapsed_ms = (t_end.tv_sec - t_start.tv_sec) * 1000L
+                    + (t_end.tv_usec - t_start.tv_usec) / 1000L;
     if (elapsed_ms <= 0) elapsed_ms = 1;
-
-    double set_qps = (set_count > 0) ? (double)set_count * 1000000.0 / (double)elapsed_us : 0;
+    double qps = (double)idx * 1000.0 / (double)elapsed_ms;
 
     printf("\n========================================\n");
     printf("[Result]\n");
-    printf("  SET sent:      %d\n", set_count);
-    printf("  SAVE sent:     %d\n", actual_save);
-    printf("  Errors:        %d\n", errors);
-    printf("----------------------------------------\n");
-    printf("  Total time:    %ld ms (%.3f s)\n", elapsed_ms, elapsed_us / 1000000.0);
-    printf("----------------------------------------\n");
-    printf("  SET total:     %ld us (%.3f ms)\n", total_set_us, total_set_us / 1000.0);
-    if (set_count > 0)
-        printf("  SET avg:       %.2f us/cmd\n", (double)total_set_us / set_count);
-    printf("----------------------------------------\n");
-    if (actual_save > 0) {
-        printf("  SAVE total:    %ld us (%.3f ms)\n", total_save_us, total_save_us / 1000.0);
-        printf("  SAVE avg:      %.2f us/cmd\n", (double)total_save_us / actual_save);
-        printf("  SAVE overhead: %.1f%%\n", (double)total_save_us / (double)elapsed_us * 100.0);
-    } else {
-        printf("  SAVE:          disabled\n");
-    }
-    printf("----------------------------------------\n");
-    printf("  SET QPS:       %.2f (including SAVE wait time)\n", set_qps);
+    printf("  Sent:    %d / %d commands\n", idx, count);
+    printf("  SAVEs:   %d\n", save_count);
+    printf("  Errors:  %d\n", errors);
+    printf("  Time:    %ld ms (%.3f s)\n", elapsed_ms, elapsed_ms / 1000.0);
+    printf("  Avg:     %.4f ms/cmd\n", (double)elapsed_ms / (double)idx);
+    printf("  QPS:     %.2f\n", qps);
     printf("========================================\n");
 
     close(sockfd);
