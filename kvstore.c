@@ -740,7 +740,7 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
     }
 
     // 只对需要持久化的命令进行落盘
-    if (need_persist) {
+    if (need_persist && ENABLE_AOF) {
 
         flush_buffer_to_file(msg);
     }

@@ -29,6 +29,8 @@
  *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
+
+#define ENABLE_AOF 1
 #define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
