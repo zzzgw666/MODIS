@@ -5,10 +5,10 @@
 #include <string.h>
 #include <unistd.h>
 
-#if (REPLICATION_ROLE == ROLE_SLAVE)
-// 从机模式下：记录“主机指令通道”的 fd
-static int g_master_fd = -1;
-#endif
+// #if (REPLICATION_ROLE == ROLE_SLAVE)
+// // 从机模式下：记录“主机指令通道”的 fd
+// static int g_master_fd = -1;
+// #endif
 
 // ============================================================================
 // 协程发送函数：循环发送所有数据（协程里可以阻塞，所以写法简单）
