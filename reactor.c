@@ -266,20 +266,33 @@ int reactor_start(unsigned short port) {
 
     /* ================== 修改开始：从机连接主机逻辑 ================== */
 #if (REPLICATION_ROLE == ROLE_SLAVE)
-    int m_fd = socket(AF_INET, SOCK_STREAM, 0);
+    // 主从 TCP 连接可能会因为主机还没 listen 而失败。
+    // 这里改成“连接失败就一直重试”，直到连接成功，保证 RDMA 发完后再开始同步不会丢。
     struct sockaddr_in m_addr;
     memset(&m_addr, 0, sizeof(m_addr));
     m_addr.sin_family = AF_INET;
     m_addr.sin_port = htons(MASTER_PORT);
     m_addr.sin_addr.s_addr = inet_addr(MASTER_IP);
 
-    if (connect(m_fd, (struct sockaddr*)&m_addr, sizeof(m_addr)) == 0) {
-        printf("[Slave] 已建立主从连接，开始同步。FD: %d\n", m_fd);
-        g_master_fd = m_fd;
-        event_register(m_fd, EPOLLIN); // 加入 Reactor 监听
-    } else {
-        printf("[Slave] 无法连接主机，将独立运行。\n");
+    int m_fd = -1;
+    while (1) {
+        m_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (m_fd < 0) {
+            printf("[Slave] socket 创建失败，errno=%d，稍后重试。\n", errno);
+            usleep(200 * 1000); // 200ms
+            continue;
+        }
+
+        if (connect(m_fd, (struct sockaddr*)&m_addr, sizeof(m_addr)) == 0) {
+            printf("[Slave] 已建立主从连接，开始同步。FD: %d\n", m_fd);
+            g_master_fd = m_fd;
+            event_register(m_fd, EPOLLIN); // 加入 Reactor 监听
+            break;
+        }
+
+        printf("[Slave] 无法连接主机，稍后重试。errno=%d\n", errno);
         close(m_fd);
+        usleep(200 * 1000); // 200ms
     }
 #endif
     /* ================== 修改结束 ================== */

@@ -1349,13 +1349,23 @@ int main(int argc, char* argv[]) {
 
     int port = atoi(argv[1]);
 
+#if REPLICATION_ROLE == ROLE_SLAVE
+
+    // 在启动 kv 引擎之前，通过 RDMA 从主机接收一次全量持久化文件，
+    // 覆盖写到本地 full_persistence.txt。
+    // 注意：这里的 IP 和端口只是示例，你可以按实际部署改成主机的 IP/端口。
+    extern int rdma_slave_recv_file(const char* master_ip, const char* port, const char* out_path);
+    rdma_slave_recv_file("192.168.150.147", "3001", "full_persistence.txt");
+
+#endif
+
     init_kvengine();
 
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
     struct timeval start_time, end_time;
     gettimeofday(&start_time, NULL);
 
-    load_and_replay_commands();
+    // load_and_replay_commands();
 
     gettimeofday(&end_time, NULL);
     long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
@@ -1369,7 +1379,7 @@ int main(int argc, char* argv[]) {
     printf("\n");
     /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
-    // load_kv_data();
+    load_kv_data();
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port);

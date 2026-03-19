@@ -25,6 +25,23 @@
  
 #define NETWORK_SELECT NETWORK_REACTOR
 
+
+/* ================== 修改开始：主从角色配置 ================== */
+#define ROLE_MASTER 1
+#define ROLE_SLAVE 0
+
+// ✅ 编译 Master 时改为 ROLE_MASTER，编译 Slave 时改为 ROLE_SLAVE
+#define REPLICATION_ROLE ROLE_MASTER
+
+#define SLAVE_IP "192.168.150.148"  // 从机IP
+#define MASTER_IP "192.168.150.147" // 主机IP
+#define MASTER_PORT 1997
+
+static int g_slave_fd = -1;  // [主机用] 记录从机
+static int g_master_fd = -1; // [从机用] 记录主机
+/* ================== 修改结束 ================== */
+
+
 /* 是否启用 io_uring 异步 AOF 写盘：
  *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）

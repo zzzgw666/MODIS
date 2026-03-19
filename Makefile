@@ -5,10 +5,16 @@ CC = gcc
 # -I: 指定头文件搜索路径
 # -L: 指定库文件搜索路径
 # -l: 指定要链接的库
-FLAGS = -g -I ./NtyCo/core/ -L ./NtyCo/ -lntyco -lpthread -luring -ldl
+FLAGS = -g \
+        -I ./NtyCo/core/ \
+        -I ./ReplicaSync \
+        -L ./NtyCo/ \
+        -lntyco -lpthread -luring -ldl \
+        -lrdmacm -libverbs
 
 # 主程序的源文件列表
-SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c
+SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
+       ReplicaSync/rdma_slave_file.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c
@@ -37,7 +43,6 @@ SAVE_TEST_CLIENT   = save_test_client
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
-
 # 默认目标 "all"，执行 `make` 时会运行这个
 # 先编译 SUBDIR，然后编译 TARGET，最后编译各客户端
 all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT)
@@ -52,7 +57,6 @@ $(SUBDIR): ECHO
 ECHO:
 	@echo "--- Building Subdirectory: $(SUBDIR) ---"
 
-
 # 如何构建主程序 (TARGET)
 # 它依赖于所有的 .o 文件
 # $@: 目标名 (kvstore)
@@ -60,12 +64,10 @@ ECHO:
 $(TARGET): $(OBJS)
 	$(CC) -o $@ $^ $(FLAGS)
 
-
 # 如何构建测试程序 (TESTCASE)
 # 它只依赖于自己的源文件
 $(TESTCASE): $(TESTCASE_SRCS)
 	$(CC) -o $@ $^
-
 
 # 如何构建 single_send_client（逐条发送）
 $(SINGLE_SEND_CLIENT): $(SINGLE_SEND_CLIENT_SRCS)
@@ -75,12 +77,10 @@ $(SINGLE_SEND_CLIENT): $(SINGLE_SEND_CLIENT_SRCS)
 $(BATCH_SEND_CLIENT): $(BATCH_SEND_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
-
 # 如何构建 article_client 程序
 # 它只依赖于自己的源文件
 $(ARTICLE_CLIENT): $(ARTICLE_CLIENT_SRCS)
 	$(CC) -o $@ $^
-
 
 # 如何构建 client_single 程序
 $(CLIENT_SINGLE): $(CLIENT_SINGLE_SRCS)
@@ -94,7 +94,6 @@ $(HIREDIS_CLIENT): $(HIREDIS_CLIENT_SRCS)
 $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
-
 # 通用规则（模式规则）：如何从 .c 文件生成 .o 文件
 # %.o: %.c 匹配所有 .o 和 .c 的文件对
 # -c: 只编译，不链接
@@ -102,7 +101,6 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 # $@: 目标名 (即 .o 文件)
 %.o: %.c
 	$(CC) $(FLAGS) -c $^ -o $@
-
 
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
