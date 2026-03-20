@@ -1,9 +1,19 @@
 // E:/kvstore/ReplicaSync/rdma_ebpf_main.c
-// 主机入口：先通过 RDMA 把 full_persistence.txt 发送给从机，
-// 然后再启动原来的 eBPF 转发逻辑。
+// 主机入口：先通过 RDMA 发送全量持久化文件，再启动 eBPF 转发逻辑。
+// 端口、文件路径均在下面宏里改，不再从命令行读参数。
 
 #include <stdio.h>
 #include <stdlib.h>
+
+/* ========== 按部署改这里即可 ========== */
+// TCP（eBPF 转发）与 RDMA CM 使用同一端口号（字符串给 RDMA，整数给 TCP listen）
+#define REPLICA_SYNC_PORT 1997
+#define FULL_PERSISTENCE_FILE "../full_persistence.txt"
+/* ===================================== */
+
+#define STR_HELPER(x) #x
+#define STR(x)        STR_HELPER(x)
+#define REPLICA_SYNC_PORT_STR STR(REPLICA_SYNC_PORT)
 
 // RDMA 发送文件的接口（在 rdma_master_file.c 中实现）
 int rdma_master_send_file(const char *port, const char *file_path);
@@ -12,28 +22,18 @@ int rdma_master_send_file(const char *port, const char *file_path);
 int run_ebpf_forwarder(int listen_port);
 
 int main(int argc, char **argv) {
-    if (argc != 4) {
-        fprintf(stderr,
-                "Usage: %s <tcp_listen_port> <rdma_port> <full_persistence_file>\n",
-                argv[0]);
-        return 1;
-    }
+    (void)argc;
+    (void)argv;
 
-    int tcp_listen_port = atoi(argv[1]);
-    const char *rdma_port = argv[2];
-    const char *file_path = argv[3];
+    printf("[ReplicaSync] RDMA + eBPF: port=%d, file=%s\n", REPLICA_SYNC_PORT,
+           FULL_PERSISTENCE_FILE);
 
-    if (tcp_listen_port <= 0 || tcp_listen_port > 65535) {
-        fprintf(stderr, "invalid tcp_listen_port: %d\n", tcp_listen_port);
-        return 1;
-    }
-
-    // 1) 先通过 RDMA 把指定文件发送到从机（写入从机暴露的 buffer）
-    if (rdma_master_send_file(rdma_port, file_path) != 0) {
+    // 1) 先通过 RDMA 把全量文件发到从机
+    if (rdma_master_send_file(REPLICA_SYNC_PORT_STR, FULL_PERSISTENCE_FILE) != 0) {
         fprintf(stderr, "rdma_master_send_file failed.\n");
         return 1;
     }
 
-    // 2) 然后再启动原来的 eBPF 转发逻辑（监听 tcp_listen_port）
-    return run_ebpf_forwarder(tcp_listen_port);
+    // 2) 再启动 eBPF 转发（TCP 监听同一端口）
+    return run_ebpf_forwarder(REPLICA_SYNC_PORT);
 }
