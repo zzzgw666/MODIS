@@ -11,8 +11,7 @@
 
 #define ENABLE_MEM_LEAK_CHECK 0
 
-#define REPLICATION_MASTER  1
-#define REPLICATION_SLAVE   0
+
 
 #define ENABLE_MEM_POOL 0
 #define ENABLE_LONG_MESSAGE 1
@@ -47,7 +46,8 @@ static int g_master_fd = -1; // [从机用] 记录主机
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
 
-#define ENABLE_AOF 1
+#define ENABLE_AOF 0
+#define ENABLE_FULL_SNAPSHOT 1
 #define ENABLE_IO_URING_AOF 1
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);

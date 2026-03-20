@@ -1355,31 +1355,42 @@ int main(int argc, char* argv[]) {
     // 覆盖写到本地 full_persistence.txt。
     // 注意：这里的 IP 和端口只是示例，你可以按实际部署改成主机的 IP/端口。
     extern int rdma_slave_recv_file(const char* master_ip, const char* port, const char* out_path);
-    rdma_slave_recv_file("192.168.150.147", "3001", "full_persistence.txt");
+    rdma_slave_recv_file("192.168.150.147", "1997", "full_persistence.txt");
 
 #endif
 
     init_kvengine();
 
-    /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
-    struct timeval start_time, end_time;
-    gettimeofday(&start_time, NULL);
+    // /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
+    // struct timeval start_time, end_time;
+    // gettimeofday(&start_time, NULL);
 
-    // load_and_replay_commands();
 
-    gettimeofday(&end_time, NULL);
-    long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
 
-    printf("\n");
-    printf("========================================\n");
-    printf("[性能统计] load_and_replay_commands() 执行时间\n");
-    printf("========================================\n");
-    printf("总耗时:          %ld 微秒 (%.3f 毫秒, %.3f 秒)\n", total_usecs, total_usecs / 1000.0, total_usecs / 1000000.0);
-    printf("========================================\n");
-    printf("\n");
-    /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
+#if ENABLE_AOF
+    load_and_replay_commands();
+#endif
 
+
+    // gettimeofday(&end_time, NULL);
+    // long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
+
+    // printf("\n");
+    // printf("========================================\n");
+    // printf("[性能统计] load_and_replay_commands() 执行时间\n");
+    // printf("========================================\n");
+    // printf("总耗时:          %ld 微秒 (%.3f 毫秒, %.3f 秒)\n", total_usecs, total_usecs / 1000.0, total_usecs / 1000000.0);
+    // printf("========================================\n");
+    // printf("\n");
+    // /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
+
+
+
+#if ENABLE_FULL_SNAPSHOT
     load_kv_data();
+#endif
+
+
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port);
