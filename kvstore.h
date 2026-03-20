@@ -13,7 +13,7 @@
 
 
 
-#define ENABLE_MEM_POOL 0
+#define ENABLE_MEM_POOL 1
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 
@@ -247,6 +247,10 @@ int aof_io_uring_init(const char* log_path);
 void aof_io_uring_poll_completions(void);
 /* 提交一条完整 RESP 命令进行异步 AOF 写盘，接口内部会拷贝数据 */
 int aof_io_uring_submit(const char* cmd, size_t len);
+
+/* 提交一次全量快照覆盖写（截断 + offset=0 写），与增量 AOF 复用同一个 io_uring ring */
+int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len);
+
 /* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
 void aof_io_uring_shutdown(void);
 #endif

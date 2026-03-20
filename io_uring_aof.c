@@ -26,6 +26,7 @@ typedef struct aof_write_req_s {
 /* 全局 io_uring 环与 AOF 日志 fd，仅在 ENABLE_IO_URING_AOF 为 1 时存在 */
 static struct io_uring g_aof_ring;
 static int             g_aof_fd     = -1;
+static int             g_full_snapshot_fd = -1;
 static int             g_aof_inited = 0;
 
 /* 内部辅助：释放单个写请求占用的内存（必须使用 kvs_free 与外部保持一致） */
@@ -150,6 +151,79 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
     return 0;
 }
 
+int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len) {
+    if (!g_aof_inited) {
+        return -1;
+    }
+    if (snapshot_path == NULL) {
+        return -1;
+    }
+
+    /*
+     * 全量快照是“覆盖写”语义：
+     * 1) 每次提交前先把文件截断为 0，防止新快照更短时留下旧尾巴。
+     * 2) 使用同一个 io_uring ring 提交 offset=0 的 write，不在这里等待完成。
+     */
+    if (g_full_snapshot_fd < 0) {
+        g_full_snapshot_fd = open(snapshot_path, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
+        if (g_full_snapshot_fd < 0) {
+            perror("[io_uring_aof] open full snapshot file failed");
+            return -1;
+        }
+    }
+
+    if (ftruncate(g_full_snapshot_fd, 0) < 0) {
+        perror("[io_uring_aof] truncate full snapshot file failed");
+        return -1;
+    }
+
+    if (len == 0) {
+        return 0;
+    }
+    if (data == NULL) {
+        return -1;
+    }
+
+    aof_write_req_t* req = (aof_write_req_t*)kvs_malloc(sizeof(aof_write_req_t));
+    if (!req) {
+        fprintf(stderr, "[io_uring_aof] kvs_malloc snapshot req failed\n");
+        return -1;
+    }
+    memset(req, 0, sizeof(aof_write_req_t));
+
+    req->buf = (char*)kvs_malloc(len);
+    if (!req->buf) {
+        fprintf(stderr, "[io_uring_aof] kvs_malloc snapshot buf failed\n");
+        kvs_free(req);
+        return -1;
+    }
+    req->len = len;
+    memcpy(req->buf, data, len);
+
+    struct io_uring_sqe* sqe = io_uring_get_sqe(&g_aof_ring);
+    if (!sqe) {
+        (void)io_uring_submit(&g_aof_ring);
+        sqe = io_uring_get_sqe(&g_aof_ring);
+        if (!sqe) {
+            fprintf(stderr, "[io_uring_aof] no available SQE for full snapshot write\n");
+            aof_free_req(req);
+            return -1;
+        }
+    }
+
+    io_uring_prep_write(sqe, g_full_snapshot_fd, req->buf, req->len, 0);
+    io_uring_sqe_set_data(sqe, req);
+
+    int ret = io_uring_submit(&g_aof_ring);
+    if (ret < 0) {
+        fprintf(stderr, "[io_uring_aof] submit full snapshot write failed: %s\n", strerror(-ret));
+        aof_free_req(req);
+        return -1;
+    }
+
+    return 0;
+}
+
 void aof_io_uring_shutdown(void) {
     if (!g_aof_inited) {
         return;
@@ -161,6 +235,10 @@ void aof_io_uring_shutdown(void) {
     if (g_aof_fd >= 0) {
         close(g_aof_fd);
         g_aof_fd = -1;
+    }
+    if (g_full_snapshot_fd >= 0) {
+        close(g_full_snapshot_fd);
+        g_full_snapshot_fd = -1;
     }
 
     io_uring_queue_exit(&g_aof_ring);
@@ -183,6 +261,13 @@ void aof_io_uring_poll_completions(void) {
 
 int aof_io_uring_submit(const char* cmd, size_t len) {
     (void)cmd;
+    (void)len;
+    return 0;
+}
+
+int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len) {
+    (void)snapshot_path;
+    (void)data;
     (void)len;
     return 0;
 }

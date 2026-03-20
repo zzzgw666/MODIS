@@ -84,7 +84,7 @@ void *malloc(size_t size) {
 
         ptr = malloc_f(size);
 
-        void *caller = __builtin_return_address(1);
+        void *caller = __builtin_return_address(0);
 
         ensure_block_dir();  // 确保 ./block 存在
 

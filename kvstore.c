@@ -1117,6 +1117,17 @@ int kvs_snapshot_save() {
     }
     kvs_free(collection);
 
+    /*
+     * 全量持久化只优化“写文件”这一步：
+     * - 开启 io_uring 时：提交覆盖写请求后立刻返回，不在 SAVE 现场等待完成；
+     * - 未开启 io_uring 时：保持原有同步 fwrite 逻辑。
+     */
+#if ENABLE_IO_URING_AOF
+    if (aof_io_uring_submit_full_snapshot(LOG_FILE_FULL_PERSISTENCE, buf, total_len) != 0) {
+        kvs_free(buf);
+        return -1;
+    }
+#else
     FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
     if (file == NULL) {
         kvs_free(buf);
@@ -1124,8 +1135,8 @@ int kvs_snapshot_save() {
     }
     fwrite(buf, 1, total_len, file);
     fclose(file);
+#endif
     kvs_free(buf);
-
 
     return 0;
 }
