@@ -13,7 +13,7 @@
 
 
 
-#define ENABLE_MEM_POOL 1
+#define ENABLE_MEM_POOL 0
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 
@@ -47,7 +47,7 @@ static int g_master_fd = -1; // [从机用] 记录主机
  */
 
 #define ENABLE_AOF 0
-#define ENABLE_FULL_SNAPSHOT 1
+#define ENABLE_FULL_SNAPSHOT 0
 #define ENABLE_IO_URING_AOF 1
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
@@ -62,9 +62,17 @@ extern int ntyco_start(unsigned short port);
 
 #if KVS_FULL_PERSISTENCE
 
+
+typedef struct msg_buffer_s{
+	char *msgs;
+	int mLength;
+} msg_buffer_t;
+
+void destory_msg_buffer(msg_buffer_t* m);
+
 typedef struct kvs_pair_s{
-    char *key;
-    char *value;
+    msg_buffer_t *key;
+    msg_buffer_t *value;
 	struct kvs_pair_s *next;
 } kvs_pair_t;
 
@@ -89,10 +97,14 @@ void load_kv_data();
 #if ENABLE_ARRAY
 
 typedef struct kvs_array_item_s{
-    char *key;
-    char *value;
+    msg_buffer_t *key;
+    msg_buffer_t *value;
 
 } kvs_array_item_t;
+
+
+
+
 
 #define KVS_ARRAY_SIZE 1024
 
@@ -104,12 +116,12 @@ typedef struct kvs_array_s{
 
 int kvs_array_creat(kvs_array_t *inst);
 void kvs_array_destory(kvs_array_t *inst);
-int kvs_array_set(kvs_array_t *inst, char *key, char *value);
-char *kvs_array_get(kvs_array_t *inst, char *key);
-int kvs_array_del(kvs_array_t *inst, char *key);
-int kvs_array_mod(kvs_array_t *inst, char *key, char *value);
-int kvs_array_exsit(kvs_array_t *inst,char *key);
-// int kvs_array_load_in_file(kvs_array_t *inst);
+
+int kvs_array_set(kvs_array_t *inst, msg_buffer_t **pkey, msg_buffer_t **pvalue);
+msg_buffer_t *kvs_array_get(kvs_array_t *inst, msg_buffer_t *key);
+int kvs_array_del(kvs_array_t *inst, msg_buffer_t *key);
+int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue);
+int kvs_array_exsit(kvs_array_t *inst,msg_buffer_t *key);
 kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
 #endif
 
@@ -122,7 +134,7 @@ kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
 #define ENABLE_KEY_CHAR	1
 
 #if ENABLE_KEY_CHAR
-typedef char* KEY_TYPE;
+typedef msg_buffer_t* KEY_TYPE;
 #else
 typedef int KEY_TYPE;
 #endif
@@ -133,7 +145,7 @@ typedef struct _rbtree_node {
 	struct _rbtree_node *left;
 	struct _rbtree_node *parent;
 	KEY_TYPE key;
-	void *value;
+	msg_buffer_t *value;
 } rbtree_node;
 
 typedef struct _rbtree {
@@ -149,17 +161,17 @@ int kvs_rbtree_create(kvs_rbtree_t *inst);
 
 void kvs_rbtree_destory(kvs_rbtree_t *inst);
 
-int kvs_rbtree_set(kvs_rbtree_t *inst, char *key, char *value, int value_length);
+int kvs_rbtree_set(kvs_rbtree_t *inst, msg_buffer_t **pkey, msg_buffer_t **pvalue);
 
-char* kvs_rbtree_get(kvs_rbtree_t *inst, char *key);
-
-
-int kvs_rbtree_del(kvs_rbtree_t *inst, char *key);
+msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t *inst, msg_buffer_t *key);
 
 
-int kvs_rbtree_mod(kvs_rbtree_t *inst, char *key, char *value, int value_length);
+int kvs_rbtree_del(kvs_rbtree_t *inst, msg_buffer_t *key);
 
-int kvs_rbtree_exsit(kvs_rbtree_t *inst,char *key);
+
+int kvs_rbtree_mod(kvs_rbtree_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue);
+
+int kvs_rbtree_exsit(kvs_rbtree_t *inst,msg_buffer_t *key);
 // int kvs_rbtree_load_in_file(rbtree* T);
 kvs_collection_t* kvs_rbtree_collect_data(rbtree* T);
 #endif
@@ -178,8 +190,8 @@ kvs_collection_t* kvs_rbtree_collect_data(rbtree* T);
 
 typedef struct hashnode_s {
 #if ENABLE_KEY_POINTER
-    char* key;
-    char* value;
+    msg_buffer_t* key;
+    msg_buffer_t* value;
 #else
 	char key[MAX_KEY_LEN];
 	char value[MAX_VALUE_LEN];
@@ -201,12 +213,12 @@ typedef struct hashtable_s {
 typedef struct hashtable_s kvs_hash_t;
 kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash);
 // int kvs_hash_load_in_file(hashtable_t *hash);
-int kvs_hash_set(hashtable_t* hash, char* key, char* value);
-char* kvs_hash_get(hashtable_t* hash, char* key);
-int kvs_hash_mod(hashtable_t* hash, char* key, char* value);
+int kvs_hash_set(hashtable_t* hash, msg_buffer_t** pkey, msg_buffer_t** pvalue);
+msg_buffer_t* kvs_hash_get(hashtable_t* hash, msg_buffer_t* key);
+int kvs_hash_mod(hashtable_t* hash, msg_buffer_t* key, msg_buffer_t** pvalue);
 int kvs_hash_count(hashtable_t* hash);
-int kvs_hash_del(hashtable_t* hash, char* key);
-int kvs_hash_exist(hashtable_t* hash, char* key);
+int kvs_hash_del(hashtable_t* hash, msg_buffer_t* key);
+int kvs_hash_exist(hashtable_t* hash, msg_buffer_t* key);
 void kvs_hash_destory(hashtable_t* hash);
 int kvs_hash_create(hashtable_t* hash);
 
@@ -230,10 +242,6 @@ int kvs_hash_create(hashtable_t* hash);
  */
 #define ENABLE_MMAP_REPLAY 1
 
-typedef struct msg_buffer_s{
-	char *msgs;
-	int mLength;
-} msg_buffer_t;
 
 
 
@@ -255,15 +263,18 @@ int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* dat
 void aof_io_uring_shutdown(void);
 #endif
 
+
+int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len);
+int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** response);
 void flush_buffer_to_file(char *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
 int kvs_protocol_batch_wrapper(char* msg, int *length, char** response);
 void load_and_replay_commands();
 
 void *kvs_malloc(size_t size);
-void kvs_free(void *ptr);
-int kvs_strcmp(char *a, char *b);
-char* kvs_sub_cmd_copy(char* subString);
+void kvs_free(void* ptr);
+int kvs_strcmp(msg_buffer_t *a, msg_buffer_t *b);
+msg_buffer_t* kvs_sub_cmd_copy(char* string, int length);
 
 int get_sub_string_totalLength(char* string_head);
 int get_sub_cmd(char** sub_cmd_head, int* sub_cmd_length);

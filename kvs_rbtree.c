@@ -470,17 +470,24 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
     while ((node = inst->root) != inst->nil) {
         rbtree_node* mini = rbtree_mini(inst, node);
         rbtree_node* cur = rbtree_delete(inst, mini);
-        // 注意：Key/Value 也是 kvs_malloc 出来的，要一并释放
-        kvs_free(cur->key);
-        kvs_free(cur->value);
+        destory_msg_buffer(cur->key);
+        destory_msg_buffer(cur->value);
         kvs_free(cur);
     }
     kvs_free(inst->nil);
 }
 
-int kvs_rbtree_set(kvs_rbtree_t* inst, char* key, char* value, int value_length) {
-    if (inst == NULL || key == NULL || value == NULL)
+/**
+ * @brief RSET：插入键值对（托管模式）
+ * @param pkey key 指针地址，成功后置空 *pkey
+ * @param pvalue value 指针地址，成功后置空 *pvalue
+ */
+int kvs_rbtree_set(kvs_rbtree_t* inst, msg_buffer_t** pkey, msg_buffer_t** pvalue) {
+    if (inst == NULL || pkey == NULL || pvalue == NULL || *pkey == NULL || *pvalue == NULL)
         return -1;
+
+    msg_buffer_t* key = *pkey;
+    msg_buffer_t* value = *pvalue;
 
     rbtree_node* node = rbtree_search(inst, key);
     if (node != inst->nil) {
@@ -488,21 +495,21 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, char* key, char* value, int value_length)
     }
 
     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
-
-    // 1. 存储 Key
-    node->key = kvs_sub_cmd_copy(key);
-
-    // 2. 存储 Value：申请空间 = 4字节头 + 实际内容长度
-    node->value = kvs_sub_cmd_copy(value);
-
-    if (!node->value || !node->key)
+    if (node == NULL) {
         return -2;
+    }
+
+    // 直接托管，避免拷贝
+    node->key = key;
+    node->value = value;
 
     rbtree_insert(inst, node);
+    *pkey = NULL;
+    *pvalue = NULL;
     return 0;
 }
 
-char* kvs_rbtree_get(kvs_rbtree_t* inst, char* key) {
+msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
     if (!inst || !key)
         return NULL;
 
@@ -513,10 +520,11 @@ char* kvs_rbtree_get(kvs_rbtree_t* inst, char* key) {
         return NULL;
     }
 
-    return (char*)node->value;
+    return node->value;
 }
 
-int kvs_rbtree_del(kvs_rbtree_t* inst, char* key) {
+
+int kvs_rbtree_del(kvs_rbtree_t* inst, msg_buffer_t* key) {
     if (!inst || !key)
         return -1;
 
@@ -528,14 +536,14 @@ int kvs_rbtree_del(kvs_rbtree_t* inst, char* key) {
     }
 
     rbtree_node* cur = rbtree_delete(inst, node);
-    kvs_free(cur->key);
-    kvs_free(cur->value);
+    destory_msg_buffer(cur->key);
+    destory_msg_buffer(cur->value);
     kvs_free(cur);
     return 0;
 }
 
-int kvs_rbtree_mod(kvs_rbtree_t* inst, char* key, char* value, int value_length) {
-    if (inst == NULL || key == NULL || value == NULL)
+int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, msg_buffer_t** pvalue) {
+    if (inst == NULL || key == NULL || pvalue == NULL || *pvalue == NULL)
         return -1;
     rbtree_node* node = rbtree_search(inst, key);
     if (node == inst->nil) {
@@ -543,12 +551,13 @@ int kvs_rbtree_mod(kvs_rbtree_t* inst, char* key, char* value, int value_length)
         return 1;
     }
 
-    kvs_free(node->value);
-    node->value = kvs_sub_cmd_copy(value);
+    destory_msg_buffer(node->value);
+    node->value = *pvalue;
+    *pvalue = NULL;
     return 0;
 }
 
-int kvs_rbtree_exsit(kvs_rbtree_t* inst, char* key) {
+int kvs_rbtree_exsit(kvs_rbtree_t* inst, msg_buffer_t* key) {
     if (!inst || !key)
         return -1;
 
@@ -559,76 +568,7 @@ int kvs_rbtree_exsit(kvs_rbtree_t* inst, char* key) {
     }
     return 0;
 }
-
 #if KVS_FULL_PERSISTENCE
-
-// /**
-//  * @brief 方案1：将红黑树中的所有节点以RESP格式写入持久化文件，每对KV前加4字节长度头
-//  *
-//  * 存储格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
-//  * 例如: [4字节][$5\r\nmykey\r\n][$7\r\nmyvalue\r\n]
-//  */
-// int kvs_rbtree_load_in_file(rbtree* T) {
-//     // "wb" 代表二进制写模式。每次调用都会覆盖旧文件，这符合全量快照的逻辑。
-//     FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
-//     if (file == NULL) {
-//         perror("无法打开或创建全量持久化文件");
-//         return -1;
-//     }
-
-//     // 临时容器，用于在遍历时收集节点
-//     kvs_collection_t collection;
-//     memset(&collection, 0, sizeof(kvs_collection_t));
-
-//     // 1. 遍历红黑树，将所有节点指针存入一个临时链表
-//     rbtree_traversal(T, T->root, &collection);
-
-//     // printf("[Snapshot-方案1] 开始将 %d 条记录以RESP格式（带长度头）写入到 %s ...\n", collection.count, LOG_FILE_FULL_PERSISTENCE);
-
-//     kvs_pair_t* current = collection.table;
-//     int write_count = 0;
-
-//     while (current != NULL) {
-//         // 2. 获取 Key 和 Value 的完整长度
-//         int key_total_len = get_sub_string_totalLength(current->key);
-//         int value_total_len = get_sub_string_totalLength(current->value);
-
-//         // 安全检查
-//         if (key_total_len <= 0 || value_total_len <= 0) {
-//             fprintf(stderr, "[Snapshot-方案1] 发现无效的Key或Value，跳过该节点。\n");
-//             current = current->next;
-//             continue;
-//         }
-
-//         // 3. 计算这对KV的总长度（不包括4字节头）
-//         uint32_t kv_pair_len = (uint32_t)(key_total_len + value_total_len);
-
-//         // 4. 写入4字节长度头（网络字节序）
-//         uint32_t net_kv_len = htonl(kv_pair_len);
-//         fwrite(&net_kv_len, 1, 4, file);
-
-//         // 5. 将 Key 的完整RESP字符串写入文件
-//         fwrite(current->key, 1, key_total_len, file);
-
-//         // 6. 紧接着，将 Value 的完整RESP字符串写入文件
-//         fwrite(current->value, 1, value_total_len, file);
-
-//         write_count++;
-//         current = current->next;
-//     }
-
-//     // 7. 释放临时链表容器（但不释放key/value本身，因为它们属于树）
-//     kvs_pair_t* cleanup_node = collection.table;
-//     while (cleanup_node != NULL) {
-//         kvs_pair_t* temp = cleanup_node;
-//         cleanup_node = cleanup_node->next;
-//         kvs_free(temp);
-//     }
-
-//     fclose(file);
-//     // printf("[Snapshot-方案1] 全量持久化完成，共成功写入 %d 条记录到 %s。\n", write_count, LOG_FILE_FULL_PERSISTENCE);
-//     return 0;
-// }
 
 
 kvs_collection_t* kvs_rbtree_collect_data(rbtree* T) {

@@ -8,16 +8,14 @@ kvs_hash_t global_hash;
 // ============================================================================
 // 辅助函数：计算哈希值（处理 RESP 格式的 key）
 // ============================================================================
-static int _hash(char* key, int size) {
+static int _hash(msg_buffer_t* key, int size) {
     if (!key)
         return -1;
-    int key_total_len = get_sub_string_totalLength(key);
     int sum = 0;
-    int i = 0;
 
-    // 遍历整个 RESP 字符串（包括 $N\r\n...\r\n）
-    for (int i = 0; i < key_total_len; i++) {
-        sum = (sum * 128 % size + key[i]) % size;
+    // 使用 msg_buffer 的长度字段，避免依赖字符串终止符
+    for (int i = 0; i < key->mLength; i++) {
+        sum = (sum * 128 % size + key->msgs[i]) % size;
     }
     return sum % size;
 }
@@ -25,32 +23,26 @@ static int _hash(char* key, int size) {
 // ============================================================================
 // 辅助函数：创建哈希节点（完全模仿红黑树风格）
 // ============================================================================
-hashnode_t *_create_node(char *key, char *value) {
+static hashnode_t *_create_node(msg_buffer_t **pkey, msg_buffer_t **pvalue) {
     hashnode_t* node = (hashnode_t*)kvs_malloc(sizeof(hashnode_t));
     if (!node)
         return NULL;
 
 #if ENABLE_KEY_POINTER
-    // 使用 kvs_sub_cmd_copy 复制 RESP 格式的 key（完全模仿红黑树）
-    char* kcopy = kvs_sub_cmd_copy(key);
-    if (kcopy == NULL) {
+    if (pkey == NULL || pvalue == NULL || *pkey == NULL || *pvalue == NULL) {
         kvs_free(node);
         return NULL;
     }
-    node->key = kcopy;
 
-    // 使用 kvs_sub_cmd_copy 复制 RESP 格式的 value（完全模仿红黑树）
-    char* vcopy = kvs_sub_cmd_copy(value);
-    if (vcopy == NULL) {
-        kvs_free(kcopy);
-        kvs_free(node);
-        return NULL;
-    }
-    node->value = vcopy;
+    // 托管 tokens 里的 key/value 指针，不做拷贝
+    node->key = *pkey;
+    node->value = *pvalue;
+    *pkey = NULL;
+    *pvalue = NULL;
 #else
     // 非指针模式（如果启用）
-    strncpy(node->key, key, MAX_KEY_LEN);
-    strncpy(node->value, value, MAX_VALUE_LEN);
+    strncpy(node->key, pkey, MAX_KEY_LEN);
+    strncpy(node->value, pvalue, MAX_VALUE_LEN);
 #endif
 
     node->next = NULL;
@@ -95,8 +87,8 @@ void kvs_hash_destory(hashtable_t *hash) {
 
 #if ENABLE_KEY_POINTER
             // 释放 key 和 value（完全模仿红黑树）
-            kvs_free(tmp->key);
-            kvs_free(tmp->value);
+            destory_msg_buffer(tmp->key);
+            destory_msg_buffer(tmp->value);
 #endif
             kvs_free(tmp);
         }
@@ -110,10 +102,11 @@ void kvs_hash_destory(hashtable_t *hash) {
 // ============================================================================
 // SET：插入键值对（完全模仿红黑树的 kvs_rbtree_set）
 // ============================================================================
-int kvs_hash_set(hashtable_t *hash, char *key, char *value) {
-    if (!hash || !key || !value) 
+int kvs_hash_set(hashtable_t *hash, msg_buffer_t **pkey, msg_buffer_t **pvalue) {
+    if (!hash || !pkey || !pvalue || !*pkey || !*pvalue)
         return -1;
 
+    msg_buffer_t *key = *pkey;
     int idx = _hash(key, MAX_TABLE_SIZE);
     if (idx < 0) 
         return -1;
@@ -128,7 +121,7 @@ int kvs_hash_set(hashtable_t *hash, char *key, char *value) {
     }
 
     // 创建新节点并插入到链表头部
-    hashnode_t *new_node = _create_node(key, value);
+    hashnode_t *new_node = _create_node(pkey, pvalue);
     if (!new_node) {
         return -2; // 内存分配失败
     }
@@ -143,7 +136,7 @@ int kvs_hash_set(hashtable_t *hash, char *key, char *value) {
 // ============================================================================
 // GET：获取 value（完全模仿红黑树的 kvs_rbtree_get）
 // ============================================================================
-char *kvs_hash_get(hashtable_t *hash, char *key) {
+msg_buffer_t *kvs_hash_get(hashtable_t *hash, msg_buffer_t *key) {
     if (!hash || !key) 
         return NULL;
 
@@ -156,7 +149,7 @@ char *kvs_hash_get(hashtable_t *hash, char *key) {
     while (node != NULL) {
         // 使用 kvs_strcmp 定长比较（完全模仿红黑树）
         if (kvs_strcmp(node->key, key) == 0) {
-            return (char *)node->value;
+            return node->value;
         }
         node = node->next;
     }
@@ -167,8 +160,8 @@ char *kvs_hash_get(hashtable_t *hash, char *key) {
 // ============================================================================
 // MOD：修改 value（完全模仿红黑树的 kvs_rbtree_mod）
 // ============================================================================
-int kvs_hash_mod(hashtable_t *hash, char *key, char *value) {
-    if (!hash || !key || !value)
+int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, msg_buffer_t **pvalue) {
+    if (!hash || !key || !pvalue || !*pvalue)
         return -1;
 
     int idx = _hash(key, MAX_TABLE_SIZE);
@@ -190,17 +183,12 @@ int kvs_hash_mod(hashtable_t *hash, char *key, char *value) {
     }
 
 #if ENABLE_KEY_POINTER
-    // 使用 kvs_sub_cmd_copy 复制新 value（完全模仿红黑树）
-    char* new_value = kvs_sub_cmd_copy(value);
-    if (!new_value) {
-        return -2;
-    }
-
-    // 释放旧 value，设置新 value（完全模仿红黑树）
-    kvs_free(node->value);
-    node->value = new_value;
+    // 托管新的 value，旧 value 由 hash 释放
+    destory_msg_buffer(node->value);
+    node->value = *pvalue;
+    *pvalue = NULL;
 #else
-    strncpy(node->value, value, MAX_VALUE_LEN);
+    strncpy(node->value, *pvalue, MAX_VALUE_LEN);
 #endif
 
     return 0;
@@ -209,7 +197,7 @@ int kvs_hash_mod(hashtable_t *hash, char *key, char *value) {
 // ============================================================================
 // DEL：删除键值对（完全模仿红黑树的 kvs_rbtree_del）
 // ============================================================================
-int kvs_hash_del(hashtable_t *hash, char *key) {
+int kvs_hash_del(hashtable_t *hash, msg_buffer_t *key) {
     if (!hash || !key) 
         return -1;
 
@@ -228,8 +216,8 @@ int kvs_hash_del(hashtable_t *hash, char *key) {
 
 #if ENABLE_KEY_POINTER
         // 释放 key 和 value（完全模仿红黑树）
-        kvs_free(tmp->key);
-        kvs_free(tmp->value);
+        destory_msg_buffer(tmp->key);
+        destory_msg_buffer(tmp->value);
 #endif
         kvs_free(tmp);
         hash->count--;
@@ -254,8 +242,8 @@ int kvs_hash_del(hashtable_t *hash, char *key) {
 
 #if ENABLE_KEY_POINTER
     // 释放 key 和 value（完全模仿红黑树）
-    kvs_free(tmp->key);
-    kvs_free(tmp->value);
+    destory_msg_buffer(tmp->key);
+    destory_msg_buffer(tmp->value);
 #endif
     kvs_free(tmp);
     hash->count--;
@@ -266,11 +254,11 @@ int kvs_hash_del(hashtable_t *hash, char *key) {
 // ============================================================================
 // EXIST：检查 key 是否存在（完全模仿红黑树的 kvs_rbtree_exsit）
 // ============================================================================
-int kvs_hash_exist(hashtable_t *hash, char *key) {
+int kvs_hash_exist(hashtable_t *hash, msg_buffer_t *key) {
     if (!hash || !key)
         return -1;
 
-    char *value = kvs_hash_get(hash, key);
+    msg_buffer_t *value = kvs_hash_get(hash, key);
     if (!value) {
         return 1; // 不存在
     }
