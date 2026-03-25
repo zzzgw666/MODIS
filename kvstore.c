@@ -83,7 +83,6 @@ void destory_msg_buffer(msg_buffer_t* m) {
 }
 
 
-
 #include <string.h>
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
@@ -236,6 +235,123 @@ static msg_buffer_t* kvs_build_resp_subString(char* content, int content_len) {
 
 
 
+//传入一个个的子字符串他转化成以*开头的命令
+/**
+ * 
+count: 3
+tokens[0] -> {"SET", 3}
+tokens[1] -> {"key", 3}
+tokens[2] -> {"value", 5}
+
+传出的参数应该是(堆上申请内存并且传出字符串地址)
+
+*3\r\n$3\r\nSET\r\n$3\r\nkey\r\n$5\r\nvalue\r\n
+
+
+
+ *
+ *
+ */
+
+msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t** tokens, int count){
+    if (tokens == NULL || count <= 0) {
+        return NULL;
+    }
+
+    char countbuf[32];
+    int countlen = snprintf(countbuf, sizeof(countbuf), "%d", count);
+    if (countlen <= 0 || countlen >= (int)sizeof(countbuf)) {
+        return NULL;
+    }
+
+    /* 先计算总长度：*<count>\r\n + N * ($<len>\r\n<arg>\r\n) */
+    size_t total = (size_t)(1 + countlen + 2);
+    for (int i = 0; i < count; i++) {
+        if (tokens[i] == NULL || tokens[i]->msgs == NULL || tokens[i]->mLength <= 0) {
+            return NULL;
+        }
+
+        char lenbuf[32];
+        int arglen = tokens[i]->mLength;
+        int lenlen = snprintf(lenbuf, sizeof(lenbuf), "%d", arglen);
+        if (lenlen <= 0 || lenlen >= (int)sizeof(lenbuf)) {
+            return NULL;
+        }
+        total += (size_t)(1 + lenlen + 2 + arglen + 2);
+    }
+
+    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    if (out == NULL) {
+        return NULL;
+    }
+    out->msgs = (char*)kvs_malloc(total + 1);
+    if (out->msgs == NULL) {
+        kvs_free(out);
+        return NULL;
+    }
+    out->mLength = (int)total;
+
+    size_t off = 0;
+    out->msgs[off++] = '*';
+    memcpy(out->msgs + off, countbuf, (size_t)countlen);
+    off += (size_t)countlen;
+    out->msgs[off++] = '\r';
+    out->msgs[off++] = '\n';
+
+    for (int i = 0; i < count; i++) {
+        int arglen = tokens[i]->mLength;
+        char lenbuf[32];
+        int lenlen = snprintf(lenbuf, sizeof(lenbuf), "%d", arglen);
+        if (lenlen <= 0 || lenlen >= (int)sizeof(lenbuf)) {
+            destory_msg_buffer(out);
+            return NULL;
+        }
+
+        out->msgs[off++] = '$';
+        memcpy(out->msgs + off, lenbuf, (size_t)lenlen);
+        off += (size_t)lenlen;
+        out->msgs[off++] = '\r';
+        out->msgs[off++] = '\n';
+        memcpy(out->msgs + off, tokens[i]->msgs, (size_t)arglen);
+        off += (size_t)arglen;
+        out->msgs[off++] = '\r';
+        out->msgs[off++] = '\n';
+    }
+
+    /* 保证 C 字符串形式，方便调试；写盘使用 mLength */
+    out->msgs[off] = '\0';
+    return out;
+}
+
+
+
+void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
+
+    int need_persist = 0;
+    msg_buffer_t* cmd_resp = NULL;
+    if (!kvs_strcmp(tokens[0], &command_table[0]) || !kvs_strcmp(tokens[0], &command_table[2]) || !kvs_strcmp(tokens[0], &command_table[3])) {
+        cmd_resp = kvs_build_resp_cmd(tokens, count);
+        if (cmd_resp != NULL) {
+            need_persist = 1;
+        }
+    }
+
+    //执行命令
+    int ret = kvs_protocol_Execute(tokens, count, presponse);
+    //如果执行失败那就算了不去持久化落盘了
+    if(ret < 0) need_persist = 0;
+
+    
+
+    //如果执行成功且是SET，MOD,DEL这种就直接执行增量持久化
+    if (need_persist && cmd_resp != NULL)
+        flush_buffer_to_file(cmd_resp);
+
+    if(cmd_resp!=NULL) destory_msg_buffer(cmd_resp);
+    return;
+}
+
+
 int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
 
     if (content == NULL || content_len <= 0 || response_ptr == NULL) {
@@ -250,12 +366,6 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
 
     return (*response_ptr)->mLength;
 }
-
-#if ENABLE_LONG_MESSAGE
-// 注意：response 改成了 char** 才能修改外部的 wbuffer 指针
-
-
-
 
 
 /********************************************************************************************************* */
@@ -563,9 +673,7 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
     return length; // 返回包含 4 字节头的总长度
 }
 /********************************************************************************************************* */
-#else
 
-#endif
 
 /**
  给出起始地址测量出整个字符串的长度（根据$号的识别和探测）
@@ -736,7 +844,6 @@ int kvs_split_token(char* msg, int* length, char** tokens) {
 }
 
 
-
 int kvs_protocol(char* msg, int length, char** response) {
 
     if (msg == NULL || length <= 0)
@@ -770,13 +877,13 @@ int kvs_protocol(char* msg, int length, char** response) {
     return 0;
 }
 
-void flush_buffer_to_file(char* msg) {
-    int mLength = get_length_of_cmd(msg);
-    if (mLength <= 0)
+void flush_buffer_to_file(msg_buffer_t* msg) {
+    if (msg == NULL || msg->msgs == NULL || msg->mLength <= 0) {
         return;
+    }
 
 #if ENABLE_IO_URING_AOF
-    (void)aof_io_uring_submit(msg, (size_t)mLength);
+    (void)aof_io_uring_submit(msg->msgs, (size_t)msg->mLength);
 #else
     FILE* file = fopen(LOG_FILE, "ab");
     if (file == NULL) {
@@ -784,7 +891,7 @@ void flush_buffer_to_file(char* msg) {
         return;
     }
 
-    fwrite(msg, 1, mLength, file);
+    fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
 
     fclose(file);
 #endif
@@ -867,11 +974,11 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
         }
     }
 
-    // 只对需要持久化的命令进行落盘
-    if (need_persist && ENABLE_AOF) {
+    // // 只对需要持久化的命令进行落盘
+    // if (need_persist && ENABLE_AOF) {
 
-        flush_buffer_to_file(msg);
-    }
+    //     flush_buffer_to_file(msg);
+    // }
 
     return ret;
 }
@@ -1175,26 +1282,29 @@ int kvs_snapshot_save() {
 
 #endif
 
-void load_and_replay_commands() {
+
+
+
+int load_and_replay_commands() {
 
     printf("[Loader] 开始加载增量持久化日志文件：'%s'\n", LOG_FILE);
     int fd = open(LOG_FILE, O_RDONLY);
     if (fd < 0) {
         printf("[Loader] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", LOG_FILE);
-        return;
+        return 0;
     }
 
     struct stat st;
     if (fstat(fd, &st) < 0) {
         perror("[Loader] 获取日志文件大小失败");
         close(fd);
-        return;
+        return -1;
     }
 
     if (st.st_size == 0) {
         printf("[Loader] 日志文件 '%s' 为空，跳过重放。\n", LOG_FILE);
         close(fd);
-        return;
+        return 0;
     }
 
     size_t file_size = (size_t)st.st_size;
@@ -1202,7 +1312,7 @@ void load_and_replay_commands() {
     if (map_base == MAP_FAILED) {
         perror("[Loader] mmap 日志文件失败");
         close(fd);
-        return;
+        return -1;
     }
 
     printf("[Loader] mmap 加载增量日志（大小 %zu 字节），开始重放...\n", file_size);
@@ -1210,33 +1320,95 @@ void load_and_replay_commands() {
     char* cursor = (char*)map_base;
     char* end = cursor + file_size;
     int count = 0;
+    msg_buffer_t* tokens[10];
+
+    for (int i = 0; i < 10; i++) {
+        tokens[i] = NULL;
+    }
 
     while (cursor < end) {
-        int sub_len = get_length_of_cmd(cursor);
-        if (sub_len <= 0) {
-            printf("[Loader] 警告：无法解析命令长度，停止重放。\n");
-            break;
+        //跳过*
+        cursor++;
+        int cmd_count = 0;
+        while(*cursor >= '0' && *cursor <= '9'){
+            cmd_count = cmd_count * 10 + (*cursor - '0');
+            cursor++;
         }
-        if (cursor + sub_len > end) {
-            printf("[Loader] 警告：命令长度越界（长度 %d，剩余 %ld），日志可能损坏，停止重放。\n",
-                   sub_len, (long)(end - cursor));
-            break;
+        //跳过\n(此时已经在\r上了)
+        cursor += 2;
+
+        int exec_count = cmd_count;
+        if (exec_count > 10) exec_count = 10; // 防止 tokens[10] 越界
+
+        for (int i = 0; i < exec_count; i++) {
+            //跳过$
+            cursor++;
+            int length = 0;
+            while (*cursor >= '0' && *cursor <= '9') {
+                length = length * 10 + (*cursor - '0');
+                cursor++;
+            }
+            cursor+=2;
+            tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+            if(!tokens[i]){
+                printf("tokens[i] malloc 失败\n");
+                // 清理已分配 token + 资源
+                for (int j = 0; j < 10; j++) {
+                    if (tokens[j]) {
+                        destory_msg_buffer(tokens[j]);
+                        tokens[j] = NULL;
+                    }
+                }
+                munmap(map_base, file_size);
+                close(fd);
+                return -1;
+            }
+
+            tokens[i]->msgs = (char*)kvs_malloc((size_t)length + 1);
+            if(!tokens[i]->msgs){
+                kvs_free(tokens[i]);
+                tokens[i] = NULL;
+                printf("[load_and_replay_commands]: tokens[i]->msgs 分配失败\n");
+                for (int j = 0; j < 10; j++) {
+                    if (tokens[j]) {
+                        destory_msg_buffer(tokens[j]);
+                        tokens[j] = NULL;
+                    }
+                }
+                munmap(map_base, file_size);
+                close(fd);
+                return -1;
+            }
+            memcpy(tokens[i]->msgs, cursor, (size_t)length);
+            tokens[i]->msgs[length] = '\0';
+            tokens[i]->mLength = length;
+            cursor += length;
+            //跳过\r\n
+            cursor += 2;
         }
 
-        int ret = kvs_protocol(cursor, sub_len, NULL);
+
+        int ret = kvs_protocol_Execute(tokens, exec_count, NULL);
         if (ret == -1) {
             printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
         } else {
             count++;
         }
 
-        cursor += sub_len;
+        for(int j = 0; j < exec_count; j++){
+            if(tokens[j]){
+                destory_msg_buffer(tokens[j]);
+                tokens[j] = NULL;
+            }
+        }
+
     }
 
     munmap(map_base, file_size);
     close(fd);
 
     printf("[Loader] 增量日志重放完毕，共恢复 %d 条有效指令。\n", count);
+    return 0;
 }
 
 
@@ -1321,28 +1493,11 @@ int main(int argc, char* argv[]) {
 
     init_kvengine();
 
-    // /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
-    // struct timeval start_time, end_time;
-    // gettimeofday(&start_time, NULL);
 
-
-
-#if ENABLE_AOF
+// #if ENABLE_AOF
     load_and_replay_commands();
-#endif
+// #endif
 
-
-    // gettimeofday(&end_time, NULL);
-    // long total_usecs = (end_time.tv_sec - start_time.tv_sec) * 1000000L + (end_time.tv_usec - start_time.tv_usec);
-
-    // printf("\n");
-    // printf("========================================\n");
-    // printf("[性能统计] load_and_replay_commands() 执行时间\n");
-    // printf("========================================\n");
-    // printf("总耗时:          %ld 微秒 (%.3f 毫秒, %.3f 秒)\n", total_usecs, total_usecs / 1000.0, total_usecs / 1000000.0);
-    // printf("========================================\n");
-    // printf("\n");
-    // /* ================= 性能测试：测量 load_and_replay_commands 耗时 ================= */
 
 
 

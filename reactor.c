@@ -494,7 +494,7 @@ int recv_cb(int fd) {
             // }
             // printf("**********************************************\n");
             msg_buffer_t* single_response = NULL;
-            kvs_protocol_Execute(tokens, cmd_count, &single_response);
+            kvs_filter_protocol(tokens, cmd_count, &single_response);
 
             if(single_response){
                 // printf("single_response: %s\n", single_response->msgs);

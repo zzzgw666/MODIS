@@ -46,9 +46,9 @@ static int g_master_fd = -1; // [从机用] 记录主机
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
 
-#define ENABLE_AOF 0
+#define ENABLE_AOF 1
 #define ENABLE_FULL_SNAPSHOT 0
-#define ENABLE_IO_URING_AOF 1
+#define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 
@@ -263,13 +263,13 @@ int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* dat
 void aof_io_uring_shutdown(void);
 #endif
 
-
+void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** presponse);
 int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len);
 int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** response);
-void flush_buffer_to_file(char *msg_buffer);
+void flush_buffer_to_file(msg_buffer_t *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
 int kvs_protocol_batch_wrapper(char* msg, int *length, char** response);
-void load_and_replay_commands();
+int load_and_replay_commands();
 
 void *kvs_malloc(size_t size);
 void kvs_free(void* ptr);
