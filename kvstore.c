@@ -82,7 +82,6 @@ void destory_msg_buffer(msg_buffer_t* m) {
     kvs_free(m);
 }
 
-
 #include <string.h>
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
@@ -132,7 +131,7 @@ msg_buffer_t* kvs_sub_cmd_copy(char* string, int length) {
     if (!res)
         return NULL;
 
-    res->msgs = (char *)kvs_malloc(length);
+    res->msgs = (char*)kvs_malloc(length);
 
     if (!res->msgs) {
         kvs_free(res);
@@ -144,16 +143,11 @@ msg_buffer_t* kvs_sub_cmd_copy(char* string, int length) {
     return res;
 }
 
-// const char* command[] = {"SET",  "GET",  "DEL",  "MOD",  "EXIST",  "SAVE", 
-//                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE", 
+// const char* command[] = {"SET",  "GET",  "DEL",  "MOD",  "EXIST",  "SAVE",
+//                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {
-    {"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4},
-    {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5},
-    {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}
-};
-
+msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}};
 
 enum {
 
@@ -190,7 +184,6 @@ enum {
 // };
 
 #define KVS_MAX_TOKENS 104857
-
 
 /* 把普通字符串转换为 RESP Bulk String，返回新分配的 msg_buffer_t */
 static msg_buffer_t* kvs_build_resp_subString(char* content, int content_len) {
@@ -232,12 +225,9 @@ static msg_buffer_t* kvs_build_resp_subString(char* content, int content_len) {
     return out;
 }
 
-
-
-
 //传入一个个的子字符串他转化成以*开头的命令
 /**
- * 
+ *
 count: 3
 tokens[0] -> {"SET", 3}
 tokens[1] -> {"key", 3}
@@ -253,7 +243,7 @@ tokens[2] -> {"value", 5}
  *
  */
 
-msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t** tokens, int count){
+msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t** tokens, int count) {
     if (tokens == NULL || count <= 0) {
         return NULL;
     }
@@ -323,8 +313,6 @@ msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t** tokens, int count){
     return out;
 }
 
-
-
 void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
 
     int need_persist = 0;
@@ -339,18 +327,17 @@ void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
     //执行命令
     int ret = kvs_protocol_Execute(tokens, count, presponse);
     //如果执行失败那就算了不去持久化落盘了
-    if(ret < 0) need_persist = 0;
-
-    
+    if (ret < 0)
+        need_persist = 0;
 
     //如果执行成功且是SET，MOD,DEL这种就直接执行增量持久化
     if (need_persist && cmd_resp != NULL)
         flush_buffer_to_file(cmd_resp);
 
-    if(cmd_resp!=NULL) destory_msg_buffer(cmd_resp);
+    if (cmd_resp != NULL)
+        destory_msg_buffer(cmd_resp);
     return;
 }
-
 
 int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
 
@@ -358,15 +345,13 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
         return 0;
     }
 
-
-    *response_ptr = kvs_build_resp_subString(content,content_len);
+    *response_ptr = kvs_build_resp_subString(content, content_len);
     if (*response_ptr == NULL) {
         return -1;
     }
 
     return (*response_ptr)->mLength;
 }
-
 
 /********************************************************************************************************* */
 int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
@@ -413,8 +398,8 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #if ENABLE_ARRAY
         case KVS_CMD_SET:
-       
-             ret = kvs_array_set(&global_array, pkey, pvalue);
+
+            ret = kvs_array_set(&global_array, pkey, pvalue);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
@@ -425,7 +410,7 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
             break;
 
         case KVS_CMD_GET: {
-             msg_buffer_t* result = kvs_array_get(&global_array, *pkey);
+            msg_buffer_t* result = kvs_array_get(&global_array, *pkey);
             if (result == NULL) {
                 length = kvs_build_response(presponse, "NO EXIST", 8);
             } else {
@@ -480,21 +465,21 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #if ENABLE_RBTREE
         case KVS_CMD_RSET:
-          
+
             ret = kvs_rbtree_set(&global_rbtree, pkey, pvalue);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
 
                 length = kvs_build_response(presponse, "OK", 2);
-              
+
             } else {
                 length = kvs_build_response(presponse, "EXIST", 5);
             }
             break;
 
         case KVS_CMD_RGET: {
-       
+
             msg_buffer_t* result = kvs_rbtree_get(&global_rbtree, *pkey);
             if (result == NULL) {
                 length = kvs_build_response(presponse, "NO EXIST", 8);
@@ -519,7 +504,7 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
             break;
 
         case KVS_CMD_RMOD:
-      
+
             ret = kvs_rbtree_mod(&global_rbtree, *pkey, pvalue);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
@@ -548,7 +533,6 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
             break;
 #endif
 #endif
-
 
 #if ENABLE_HASH
         case KVS_CMD_HSET:
@@ -673,7 +657,6 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
     return length; // 返回包含 4 字节头的总长度
 }
 /********************************************************************************************************* */
-
 
 /**
  给出起始地址测量出整个字符串的长度（根据$号的识别和探测）
@@ -843,7 +826,6 @@ int kvs_split_token(char* msg, int* length, char** tokens) {
     return count; // 必须返回 count
 }
 
-
 int kvs_protocol(char* msg, int length, char** response) {
 
     if (msg == NULL || length <= 0)
@@ -897,12 +879,7 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
 #endif
 }
 
-
-
-void kvs_filter_persistence_cmd(msg_buffer_t **tokens, int cmd_count){
-
-
-
+void kvs_filter_persistence_cmd(msg_buffer_t** tokens, int cmd_count) {
 
     // // 需要持久化的命令列表（只有这些命令会改变数据状态）
     // const char* persist_commands[] = {"SET", "MOD", "DEL"};
@@ -925,8 +902,6 @@ void kvs_filter_persistence_cmd(msg_buffer_t **tokens, int cmd_count){
     //     }
     // }
 }
-
-
 
 // 增量式持久化 - 处理被拆解出来的每一条子命令
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response) {
@@ -1268,22 +1243,156 @@ int kvs_protocol_batch_wrapper(char* msg, int* used_length, char** response) {
 
 #if KVS_FULL_PERSISTENCE
 
-
-
 int kvs_snapshot_save() {
-    
-    return 0;
-}
+    kvs_collection_t* collection = NULL;
 
-
-
-
-
-
+#if (USE_STRUCTURE == ENABLE_RBTREE)
+    collection = kvs_rbtree_collect_data(&global_rbtree);
+#elif (USE_STRUCTURE == ENABLE_ARRAY)
+    collection = kvs_array_collect_data(&global_array);
+#elif (USE_STRUCTURE == ENABLE_HASH)
+    collection = kvs_hash_collect_data(&global_hash);
 #endif
 
+    /* collection == NULL 说明数据结构为空，写零字节覆盖旧快照即可 */
+    if (collection == NULL) {
+        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        if (file == NULL) {
+            return -1;
+        }
+        fclose(file);
+        return 0;
+    }
 
+    /* 新格式：
+     * key_len\n
+     * <key bytes>\n
+     * value_len\n
+     * <value bytes>\n
+     * ... 交替写入
+     */
 
+    /* 统计总长度（用于 io_uring 需要一段连续 buffer 的场景） */
+    size_t total_len = 0;
+    kvs_pair_t* cur = collection->table;
+    while (cur != NULL) {
+        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
+            int klen = cur->key->mLength;
+            int vlen = cur->value->mLength;
+
+            /* 计算十进制长度字符串占用字节数（不含 '\0'） */
+            size_t k_digits = 1;
+            for (int t = klen; t >= 10; t /= 10)
+                k_digits++;
+            size_t v_digits = 1;
+            for (int t = vlen; t >= 10; t /= 10)
+                v_digits++;
+
+            total_len += k_digits + 1 + (size_t)klen + 1; /* "klen\n" + key + "\n" */
+            total_len += v_digits + 1 + (size_t)vlen + 1; /* "vlen\n" + value + "\n" */
+        }
+        cur = cur->next;
+    }
+
+    /* 没有有效 KV，写空文件覆盖旧快照 */
+    if (total_len == 0) {
+        kvs_pair_t* cleanup = collection->table;
+        while (cleanup != NULL) {
+            kvs_pair_t* temp = cleanup;
+            cleanup = cleanup->next;
+            kvs_free(temp);
+        }
+        kvs_free(collection);
+        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        if (file == NULL)
+            return -1;
+        fclose(file);
+        return 0;
+    }
+
+#if ENABLE_IO_URING_AOF
+    /* io_uring 路径：构建连续缓冲区后一次性提交覆盖写 */
+    char* buf = (char*)kvs_malloc(total_len);
+    if (buf == NULL) {
+        kvs_pair_t* cleanup = collection->table;
+        while (cleanup != NULL) {
+            kvs_pair_t* temp = cleanup;
+            cleanup = cleanup->next;
+            kvs_free(temp);
+        }
+        kvs_free(collection);
+        return -1;
+    }
+
+    char* p = buf;
+    cur = collection->table;
+    while (cur != NULL) {
+        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
+            int klen = cur->key->mLength;
+            int vlen = cur->value->mLength;
+
+            int n1 = snprintf(p, total_len - (size_t)(p - buf), "%d\n", klen);
+            p += n1;
+            memcpy(p, cur->key->msgs, (size_t)klen);
+            p += klen;
+            *p++ = '\n';
+
+            int n2 = snprintf(p, total_len - (size_t)(p - buf), "%d\n", vlen);
+            p += n2;
+            memcpy(p, cur->value->msgs, (size_t)vlen);
+            p += vlen;
+            *p++ = '\n';
+        }
+
+        kvs_pair_t* temp = cur;
+        cur = cur->next;
+        kvs_free(temp);
+    }
+    kvs_free(collection);
+
+    if (aof_io_uring_submit_full_snapshot(LOG_FILE_FULL_PERSISTENCE, buf, total_len) != 0) {
+        kvs_free(buf);
+        return -1;
+    }
+    kvs_free(buf);
+    return 0;
+#else
+    /* 同步写文件：不需要额外构建大 buffer */
+    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+    if (file == NULL) {
+        kvs_pair_t* cleanup = collection->table;
+        while (cleanup != NULL) {
+            kvs_pair_t* temp = cleanup;
+            cleanup = cleanup->next;
+            kvs_free(temp);
+        }
+        kvs_free(collection);
+        return -1;
+    }
+
+    cur = collection->table;
+    while (cur != NULL) {
+        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
+            fprintf(file, "%d\n", cur->key->mLength);
+            fwrite(cur->key->msgs, 1, (size_t)cur->key->mLength, file);
+            fputc('\n', file);
+
+            fprintf(file, "%d\n", cur->value->mLength);
+            fwrite(cur->value->msgs, 1, (size_t)cur->value->mLength, file);
+            fputc('\n', file);
+        }
+        kvs_pair_t* temp = cur;
+        cur = cur->next;
+        kvs_free(temp);
+    }
+    kvs_free(collection);
+
+    fclose(file);
+    return 0;
+#endif
+}
+
+#endif
 
 int load_and_replay_commands() {
 
@@ -1330,7 +1439,7 @@ int load_and_replay_commands() {
         //跳过*
         cursor++;
         int cmd_count = 0;
-        while(*cursor >= '0' && *cursor <= '9'){
+        while (*cursor >= '0' && *cursor <= '9') {
             cmd_count = cmd_count * 10 + (*cursor - '0');
             cursor++;
         }
@@ -1338,7 +1447,8 @@ int load_and_replay_commands() {
         cursor += 2;
 
         int exec_count = cmd_count;
-        if (exec_count > 10) exec_count = 10; // 防止 tokens[10] 越界
+        if (exec_count > 10)
+            exec_count = 10; // 防止 tokens[10] 越界
 
         for (int i = 0; i < exec_count; i++) {
             //跳过$
@@ -1348,9 +1458,9 @@ int load_and_replay_commands() {
                 length = length * 10 + (*cursor - '0');
                 cursor++;
             }
-            cursor+=2;
+            cursor += 2;
             tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
-            if(!tokens[i]){
+            if (!tokens[i]) {
                 printf("tokens[i] malloc 失败\n");
                 // 清理已分配 token + 资源
                 for (int j = 0; j < 10; j++) {
@@ -1365,7 +1475,7 @@ int load_and_replay_commands() {
             }
 
             tokens[i]->msgs = (char*)kvs_malloc((size_t)length + 1);
-            if(!tokens[i]->msgs){
+            if (!tokens[i]->msgs) {
                 kvs_free(tokens[i]);
                 tokens[i] = NULL;
                 printf("[load_and_replay_commands]: tokens[i]->msgs 分配失败\n");
@@ -1387,7 +1497,6 @@ int load_and_replay_commands() {
             cursor += 2;
         }
 
-
         int ret = kvs_protocol_Execute(tokens, exec_count, NULL);
         if (ret == -1) {
             printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
@@ -1395,13 +1504,12 @@ int load_and_replay_commands() {
             count++;
         }
 
-        for(int j = 0; j < exec_count; j++){
-            if(tokens[j]){
+        for (int j = 0; j < exec_count; j++) {
+            if (tokens[j]) {
                 destory_msg_buffer(tokens[j]);
                 tokens[j] = NULL;
             }
         }
-
     }
 
     munmap(map_base, file_size);
@@ -1410,7 +1518,6 @@ int load_and_replay_commands() {
     printf("[Loader] 增量日志重放完毕，共恢复 %d 条有效指令。\n", count);
     return 0;
 }
-
 
 int init_kvengine(void) {
     // 创建日志文件（如果不存在）
@@ -1429,7 +1536,7 @@ int init_kvengine(void) {
         fprintf(stderr, "[Init] 错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘\n");
     }
 #endif
-    
+
     FILE* full_persistence_file = fopen(LOG_FILE_FULL_PERSISTENCE, "a");
     if (full_persistence_file == NULL) {
         fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", LOG_FILE_FULL_PERSISTENCE);
@@ -1452,6 +1559,155 @@ int init_kvengine(void) {
 #endif
 
     return 0;
+}
+
+/**
+ *
+ * @brief 方案1：从带4字节长度头的RESP格式快照文件加载数据
+ *
+ * 读取格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+ */
+
+/**
+ *
+ * @brief 方案1：从带4字节长度头的RESP格式快照文件加载数据
+ *
+ * 读取格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
+ */
+
+void load_kv_data() {
+    int fd = open(LOG_FILE_FULL_PERSISTENCE, O_RDONLY);
+    if (fd < 0) {
+        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        return;
+    }
+
+    struct stat st;
+    if (fstat(fd, &st) < 0) {
+        perror("[Snapshot-Loader] 获取快照文件大小失败");
+        close(fd);
+        return;
+    }
+
+    if (st.st_size == 0) {
+        printf("[Snapshot-Loader] 快照文件 '%s' 为空，跳过加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        close(fd);
+        return;
+    }
+
+    size_t file_size = (size_t)st.st_size;
+    void* map_base = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map_base == MAP_FAILED) {
+        perror("[Snapshot-Loader] mmap 快照文件失败");
+        close(fd);
+        return;
+    }
+
+    char* cursor = (char*)map_base;
+    char* end = cursor + file_size;
+    int count = 0;
+
+    while (cursor < end) {
+        /* 新格式：
+         * 读一行长度（十进制） + '\n'
+         * 读对应长度字节数据 + '\n'
+         * key/value 交替
+         * 格式保证正确，这里只做最基本的越界保护，避免卡死/越界。
+         */
+
+        /* ---------- 读 key_len 行 ---------- */
+        int key_len = 0;
+        while (cursor < end && *cursor != '\n') {
+            key_len = key_len * 10 + (*cursor - '0');
+            cursor++;
+        }
+        if (cursor >= end)
+            break;
+        cursor++; /* skip '\n' */
+
+        if (key_len <= 0 || cursor + key_len > end)
+            break;
+
+        msg_buffer_t* key = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+        if (!key)
+            break;
+        key->msgs = (char*)kvs_malloc((size_t)key_len);
+        if (!key->msgs) {
+            kvs_free(key);
+            break;
+        }
+        memcpy(key->msgs, cursor, (size_t)key_len);
+        key->mLength = key_len;
+        cursor += key_len;
+        if (cursor >= end) {
+            destory_msg_buffer(key);
+            break;
+        }
+        cursor++; /* skip '\n' after key bytes */
+
+        /* ---------- 读 value_len 行 ---------- */
+        int value_len = 0;
+        while (cursor < end && *cursor != '\n') {
+            value_len = value_len * 10 + (*cursor - '0');
+            cursor++;
+        }
+        if (cursor >= end) {
+            destory_msg_buffer(key);
+            break;
+        }
+        cursor++; /* skip '\n' */
+
+        if (value_len <= 0 || cursor + value_len > end) {
+            destory_msg_buffer(key);
+            break;
+        }
+
+        msg_buffer_t* value = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+        if (!value) {
+            destory_msg_buffer(key);
+            break;
+        }
+        value->msgs = (char*)kvs_malloc((size_t)value_len);
+        if (!value->msgs) {
+            kvs_free(value);
+            destory_msg_buffer(key);
+            break;
+        }
+        memcpy(value->msgs, cursor, (size_t)value_len);
+        value->mLength = value_len;
+        cursor += value_len;
+        if (cursor >= end) {
+            destory_msg_buffer(key);
+            destory_msg_buffer(value);
+            break;
+        }
+        cursor++; /* skip '\n' after value bytes */
+
+        int ret = -1;
+#if (USE_STRUCTURE == ENABLE_RBTREE)
+        ret = kvs_rbtree_set(&global_rbtree, &key, &value);
+#elif (USE_STRUCTURE == ENABLE_ARRAY)
+        ret = kvs_array_set(&global_array, &key, &value);
+#elif (USE_STRUCTURE == ENABLE_HASH)
+        ret = kvs_hash_set(&global_hash, &key, &value);
+#endif
+
+        if (ret == 0) {
+            count++;
+        }
+
+        /* set 成功会把 *pkey/*pvalue 置 NULL 并托管；
+         * set 失败则需要由这里兜底释放，避免泄露。
+         */
+        if (key)
+            destory_msg_buffer(key);
+        if (value)
+            destory_msg_buffer(value);
+    }
+
+    munmap(map_base, file_size);
+    close(fd);
+    printf("[Snapshot-Loader] 加载完毕，共从快照恢复 %d 条记录。\n", count);
 }
 
 void dest_kvengine(void) {
@@ -1493,19 +1749,11 @@ int main(int argc, char* argv[]) {
 
     init_kvengine();
 
+    // #if ENABLE_AOF
+    // load_and_replay_commands();
+    // #endif
 
-// #if ENABLE_AOF
-    load_and_replay_commands();
-// #endif
-
-
-
-
-#if ENABLE_FULL_SNAPSHOT
     load_kv_data();
-#endif
-
-
 
 #if (NETWORK_SELECT == NETWORK_REACTOR)
     reactor_start(port);
