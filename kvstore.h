@@ -34,7 +34,7 @@
 
 #define SLAVE_IP "192.168.150.148"  // 从机IP
 #define MASTER_IP "192.168.150.147" // 主机IP
-#define MASTER_PORT 1997
+#define MASTER_PORT 2000
 
 static int g_slave_fd = -1;  // [主机用] 记录从机
 static int g_master_fd = -1; // [从机用] 记录主机
