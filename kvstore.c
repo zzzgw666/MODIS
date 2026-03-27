@@ -4,6 +4,8 @@
 #include "kvs_rdma_sync.h"
 #include <assert.h>
 #include <sys/time.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #if ENABLE_MMAP_REPLAY
 /* mmap 版本的增量日志重放需要的头文件，仅在启用宏时参与编译 */
 #include <fcntl.h>
@@ -258,7 +260,9 @@ msg_buffer_t* kvs_sub_cmd_copy(char* string, int length) {
 //                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
+msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5},
+ {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, 
+ {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
 
 enum {
 
@@ -737,7 +741,6 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #endif
 
-#if KVS_FULL_PERSISTENCE
         case KVS_CMD_SYNC:
             ret = kvs_replication_sync_fork();
             if (ret < 0) {
@@ -746,7 +749,6 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
                 length = kvs_build_response(presponse, "SYNC STARTED", 12);
             }
             break;
-#endif
 
         default:
             // count >= 3, tokens[0] / tokens[1] / tokens[2] 长得就是：
@@ -1875,13 +1877,56 @@ int main(int argc, char* argv[]) {
 
     int port = atoi(argv[1]);
 
+
 #if REPLICATION_ROLE == ROLE_SLAVE
+    {
+        int sync_fd = socket(AF_INET, SOCK_STREAM, 0);
+        if (sync_fd < 0) {
+            perror("[Slave] socket for SYNC");
+            return -1;
+        }
 
-    // 从机启动时，作为 RDMA SERVER 监听端口 2000，
-    // 等待主机（收到 SYNC 指令后）连接并发送全量快照文件。
+        struct sockaddr_in master_addr;
+        memset(&master_addr, 0, sizeof(master_addr));
+        master_addr.sin_family = AF_INET;
+        master_addr.sin_port = htons(MASTER_PORT);
+        master_addr.sin_addr.s_addr = inet_addr(MASTER_IP);
+
+        while (connect(sync_fd, (struct sockaddr *)&master_addr,
+                       sizeof(master_addr)) < 0) {
+            printf("[Slave] 无法连接主机 %s:%d，200ms 后重试...\n",
+                   MASTER_IP, MASTER_PORT);
+            close(sync_fd);
+            usleep(200 * 1000);
+            sync_fd = socket(AF_INET, SOCK_STREAM, 0);
+            if (sync_fd < 0) {
+                perror("[Slave] socket for SYNC");
+                return -1;
+            }
+        }
+
+        printf("[Slave] 已连接主机，发送 SYNC 命令...\n");
+
+        const char *sync_cmd = "*1\r\n$4\r\nSYNC\r\n";
+        if (send(sync_fd, sync_cmd, strlen(sync_cmd), 0) < 0) {
+            perror("[Slave] send SYNC");
+            close(sync_fd);
+            return -1;
+        }
+
+        char resp_buf[256] = {0};
+        ssize_t n = recv(sync_fd, resp_buf, sizeof(resp_buf) - 1, 0);
+        if (n > 0) {
+            printf("[Slave] 主机响应: %.*s\n", (int)n, resp_buf);
+        }
+
+        close(sync_fd);
+        printf("[Slave] SYNC 已触发，开始监听 RDMA 端口等待快照传输...\n");
+    }
+
     kvs_rdma_sync_recv("2000", LOG_FILE_FULL_PERSISTENCE);
-
 #endif
+
 
     init_kvengine();
 

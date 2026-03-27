@@ -521,7 +521,6 @@ int recv_cb(int fd) {
     // 2. 如果我是从机，收到主机的指令后，静默处理（不回话）
     if (fd == g_master_fd) {
         clean_conn_list_send(c); // 销毁 kvs_request 产生的回复内存
-        ret = 0;                 // 设为0，防止下面触发回信给主机
     }
 #endif
 
