@@ -1677,6 +1677,15 @@ int init_kvengine(void) {
     }
 #endif
 
+    struct stat dir_st;
+    if (stat(KVS_FULL_PERSISTENCE_DIR, &dir_st) != 0) {
+        if (mkdir(KVS_FULL_PERSISTENCE_DIR, 0755) != 0) {
+            fprintf(stderr, "[Init] 错误：无法创建全量快照目录 '%s'\n", KVS_FULL_PERSISTENCE_DIR);
+        } else {
+            printf("[Init] 已创建全量快照目录 '%s'\n", KVS_FULL_PERSISTENCE_DIR);
+        }
+    }
+
     FILE* full_persistence_file = fopen(LOG_FILE_FULL_PERSISTENCE, "a");
     if (full_persistence_file == NULL) {
         fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", LOG_FILE_FULL_PERSISTENCE);
