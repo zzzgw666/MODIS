@@ -14,7 +14,7 @@ FLAGS = -g \
 
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
-       ReplicaSync/rdma_slave_file.c
+       kvs_rdma_sync.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c
@@ -107,4 +107,4 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 clean:
 	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
-		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/*
+		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/*

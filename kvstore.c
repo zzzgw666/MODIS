@@ -1,6 +1,7 @@
 // #include "server.h"
 
 #include "kvstore.h"
+#include "kvs_rdma_sync.h"
 #include <assert.h>
 #include <sys/time.h>
 #if ENABLE_MMAP_REPLAY
@@ -86,6 +87,116 @@ void destory_msg_buffer(msg_buffer_t* m) {
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
 
+
+
+
+
+
+
+#include <signal.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+static void kvs_sigchld_reap_handler(int signo) {
+    (void)signo;
+    for (;;) {
+        int status = 0;
+        pid_t pid = waitpid(-1, &status, WNOHANG);
+        if (pid <= 0) break;
+    }
+}
+
+static void kvs_install_sigchld_reaper_once(void) {
+    static int installed = 0;
+    if (installed) return;
+    installed = 1;
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = kvs_sigchld_reap_handler;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sigaction(SIGCHLD, &sa, NULL);
+}
+
+/* 全量快照序号：父进程在 fork 前递增，子进程继承该值（COW）用于命名快照文件 */
+static unsigned long g_snapshot_seq = 0;
+/* @return 0: fork 成功（父进程立即返回；子进程后台落盘）
+ *        -1: fork 失败
+ */
+static int kvs_snapshot_save_fork_async(void) {
+    kvs_install_sigchld_reaper_once();
+
+    /* 在 fork 前递增序号，保证每次 SAVE 的快照文件名按先后递增 */
+    g_snapshot_seq++;
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        return -1;
+    }
+    if (pid == 0) {
+        int ret = kvs_snapshot_save();
+        if (ret != 0) {
+            _exit(1);
+        }
+
+        /* SAVE 路径：把本次版本快照提升为正式快照文件 */
+        char snapshot_path[256];
+        snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
+                 LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
+        ret = rename(snapshot_path, LOG_FILE_FULL_PERSISTENCE);
+        _exit((ret == 0) ? 0 : 1);
+    }
+    return 0;
+}
+
+/*
+ * 主从同步专用 fork：子进程先全量落盘，再通过 RDMA 把快照文件发给从机。
+ * 与 kvs_snapshot_save_fork_async 分开，业务 SAVE 指令不走这里。
+ * 主机作为 RDMA 客户端，连接到已在 SYNC_RDMA_PORT 监听的从机。
+ */
+#if KVS_FULL_PERSISTENCE
+#define SYNC_RDMA_PORT "2000"
+static int kvs_replication_sync_fork(void) {
+    kvs_install_sigchld_reaper_once();
+
+    g_snapshot_seq++;
+
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+
+    if (pid == 0) {
+        /* 子进程：Step 1 全量持久化 */
+        int ret = kvs_snapshot_save();
+        if (ret != 0)
+            _exit(1);
+
+        /* 计算本次快照文件路径（与 kvs_snapshot_save 内部命名一致） */
+        char snapshot_path[256];
+        snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
+                 LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
+        /* Step 2：先发送本次版本快照文件到从机（主机作为 CLIENT） */
+        ret = kvs_rdma_sync_send(SLAVE_IP, SYNC_RDMA_PORT, snapshot_path);
+        if (ret != 0) {
+            _exit(1);
+        }
+
+        /* Step 3：发送成功后再把本次版本快照提升为正式快照文件 */
+        ret = rename(snapshot_path, LOG_FILE_FULL_PERSISTENCE);
+        _exit((ret == 0) ? 0 : 1);
+    }
+
+    return 0;
+}
+#endif
+
+
+
+
+
+
 int kvs_strcmp(msg_buffer_t* a, msg_buffer_t* b) {
 
     if (a == NULL || b == NULL) {
@@ -147,7 +258,7 @@ msg_buffer_t* kvs_sub_cmd_copy(char* string, int length) {
 //                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}};
+msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
 
 enum {
 
@@ -174,6 +285,9 @@ enum {
     KVS_CMD_HMOD,
     KVS_CMD_HEXIST,
     KVS_CMD_HSAVE,
+
+    // replication
+    KVS_CMD_SYNC,
 
     KVS_CMD_COUNT,
 
@@ -383,6 +497,12 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
             break;
         }
     }
+
+    /* 全局命令（不依赖数据结构，固定索引匹配） */
+    if (cmd == -1 && kvs_strcmp(tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
+        cmd = KVS_CMD_SYNC;
+    }
+
     // printf("cmd: %d\n", cmd);
 
     // printf("cmd: %d, KVS_CMD_START: %d, KVS_CMD_SET: %d\n",cmd, KVS_CMD_START, KVS_CMD_SET);
@@ -454,11 +574,12 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_SAVE:
-            ret = kvs_snapshot_save();
-            if (ret < 0)
+            ret = kvs_snapshot_save_fork_async();
+            if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else
-                length = kvs_build_response(presponse, "SAVE SUCCESSFUL", 15);
+            } else {
+                length = kvs_build_response(presponse, "SAVE STARTED", 12);
+            }
             break;
 #endif
 #endif
@@ -525,11 +646,12 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_RSAVE:
-            ret = kvs_snapshot_save();
-            if (ret < 0)
+            ret = kvs_snapshot_save_fork_async();
+            if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else
-                length = kvs_build_response(presponse, "RSAVE SUCCESSFUL", 16);
+            } else {
+                length = kvs_build_response(presponse, "RSAVE STARTED", 13);
+            }
             break;
 #endif
 #endif
@@ -604,14 +726,26 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
 #if KVS_FULL_PERSISTENCE
         case KVS_CMD_HSAVE:
-            ret = kvs_snapshot_save();
-            if (ret < 0)
+            ret = kvs_snapshot_save_fork_async();
+            if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else
-                length = kvs_build_response(presponse, "HSAVE SUCCESSFUL", 16);
+            } else {
+                length = kvs_build_response(presponse, "HSAVE STARTED", 13);
+            }
             break;
 #endif
 
+#endif
+
+#if KVS_FULL_PERSISTENCE
+        case KVS_CMD_SYNC:
+            ret = kvs_replication_sync_fork();
+            if (ret < 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+            } else {
+                length = kvs_build_response(presponse, "SYNC STARTED", 12);
+            }
+            break;
 #endif
 
         default:
@@ -1254,9 +1388,13 @@ int kvs_snapshot_save() {
     collection = kvs_hash_collect_data(&global_hash);
 #endif
 
+    /* 每次 SAVE 写不同文件：full_persistence.txt.<seq>，避免并发写同一文件导致内容交错 */
+    char snapshot_path[256];
+    snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
+
     /* collection == NULL 说明数据结构为空，写零字节覆盖旧快照即可 */
     if (collection == NULL) {
-        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        FILE* file = fopen(snapshot_path, "wb");
         if (file == NULL) {
             return -1;
         }
@@ -1303,7 +1441,7 @@ int kvs_snapshot_save() {
             kvs_free(temp);
         }
         kvs_free(collection);
-        FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+        FILE* file = fopen(snapshot_path, "wb");
         if (file == NULL)
             return -1;
         fclose(file);
@@ -1350,7 +1488,7 @@ int kvs_snapshot_save() {
     }
     kvs_free(collection);
 
-    if (aof_io_uring_submit_full_snapshot(LOG_FILE_FULL_PERSISTENCE, buf, total_len) != 0) {
+    if (aof_io_uring_submit_full_snapshot(snapshot_path, buf, total_len) != 0) {
         kvs_free(buf);
         return -1;
     }
@@ -1358,7 +1496,7 @@ int kvs_snapshot_save() {
     return 0;
 #else
     /* 同步写文件：不需要额外构建大 buffer */
-    FILE* file = fopen(LOG_FILE_FULL_PERSISTENCE, "wb");
+    FILE* file = fopen(snapshot_path, "wb");
     if (file == NULL) {
         kvs_pair_t* cleanup = collection->table;
         while (cleanup != NULL) {
@@ -1739,11 +1877,9 @@ int main(int argc, char* argv[]) {
 
 #if REPLICATION_ROLE == ROLE_SLAVE
 
-    // 在启动 kv 引擎之前，通过 RDMA 从主机接收一次全量持久化文件，
-    // 覆盖写到本地 full_persistence.txt。
-    // 注意：这里的 IP 和端口只是示例，你可以按实际部署改成主机的 IP/端口。
-    extern int rdma_slave_recv_file(const char* master_ip, const char* port, const char* out_path);
-    rdma_slave_recv_file("192.168.150.147", "1997", "full_persistence.txt");
+    // 从机启动时，作为 RDMA SERVER 监听端口 2000，
+    // 等待主机（收到 SYNC 指令后）连接并发送全量快照文件。
+    kvs_rdma_sync_recv("2000", LOG_FILE_FULL_PERSISTENCE);
 
 #endif
 

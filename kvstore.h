@@ -231,7 +231,19 @@ int kvs_hash_create(hashtable_t* hash);
 
 #define LOG_FILE "server_commands.txt"
 
-#define LOG_FILE_FULL_PERSISTENCE "full_persistence.txt"
+/* 全量快照目录与命名规则：
+ * - 目录：full_persistence/
+ * - 文件：full_persistence/full_persistence_<seq>.txt  （seq 单调递增）
+ */
+#define KVS_FULL_PERSISTENCE_DIR "full_persistence"
+#define KVS_FULL_PERSISTENCE_FILE_PREFIX "full_persistence_"
+#define KVS_FULL_PERSISTENCE_FILE_SUFFIX ".txt"
+
+/* 兼容旧宏名：如无特殊需要，代码请优先使用上面的 DIR/PREFIX/SUFFIX */
+
+
+
+#define LOG_FILE_FULL_PERSISTENCE "full_persistence/full_persistence.txt"
 
 /* 是否启用 mmap 方式加载增量持久化日志：
  *  - 0：关闭，使用原有 fread 逐条读取逻辑
