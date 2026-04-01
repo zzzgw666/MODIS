@@ -3,6 +3,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/time.h>
@@ -13,6 +14,30 @@
 
 #define MODE_INCREMENT  1
 #define MODE_DECREMENT  2
+
+/* ========== 调试：把将要发送的命令落盘（追加到单文件） ========== */
+/* 1=启用：所有即将发送的 RESP 命令按顺序追加到一个文件；0=禁用（不影响原功能） */
+#define DUMP_SENT_CMDS_TO_FILE 1
+#define DUMP_SENT_CMDS_FILE    "sent_cmds.resp"
+/* ============================================================ */
+
+#if DUMP_SENT_CMDS_TO_FILE
+static void dump_cmd_append(const char *cmd_buf, int cmd_len) {
+    if (!cmd_buf || cmd_len <= 0) return;
+
+    /* 第一次写入时清空文件，之后再追加 */
+    static int dump_inited = 0;
+    FILE *f = fopen(DUMP_SENT_CMDS_FILE, dump_inited ? "ab" : "wb"); /* append/overwrite binary */
+    if (!f) {
+        perror("[Error] fopen dump file");
+        return;
+    }
+    dump_inited = 1;
+
+    (void)fwrite(cmd_buf, 1, (size_t)cmd_len, f);
+    fclose(f);
+}
+#endif
 
 /* ========== RESP 协议构建 ========== */
 
@@ -57,6 +82,9 @@ int recv_response(int sockfd, char *buf, int buf_size) {
 }
 
 int send_one_cmd(int sockfd, const char *cmd_buf, int cmd_len, int idx, int verbose) {
+#if DUMP_SENT_CMDS_TO_FILE
+    dump_cmd_append(cmd_buf, cmd_len);
+#endif
     if (send_all(sockfd, cmd_buf, cmd_len) < 0) return -1;
 
     char resp[RECV_BUF_SIZE];

@@ -107,4 +107,4 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 clean:
 	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
-		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/*
+		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp

@@ -6,7 +6,8 @@
 // ============================================================================
 // 配置宏：最大数据大小（字节）
 // ============================================================================
-#define MAX_DATA_SIZE (72400)  // 必须和用户空间一致
+// 为了便于调试，这里固定一个较大的上限。必须和用户态保持一致。
+#define MAX_DATA_SIZE (1024)
 
 // 定义要传输的数据结构
 struct event {
@@ -21,17 +22,18 @@ struct event {
     char data[MAX_DATA_SIZE]; // 接收到的数据内容（使用宏定义）
 };
 
-// 定义RingBuf map
+// 定义 RingBuf map（仅用于把 event 丢给用户态收集到文件）
 struct {
     __uint(type, BPF_MAP_TYPE_RINGBUF);
-    __uint(max_entries, 1 * 1024 * 1024);  // 10MB
+    __uint(max_entries, 4 * 1024 * 1024);  // 4MB，总容量
 } rb SEC(".maps");
 
-// 全局变量：保存 recvfrom 的参数
+// 全局变量：保存 recvfrom 的参数（简单版本，便于调试）
+// 注意：只建议在单线程/低并发调试场景使用。
 int gfd = 0;
-void* gbuf = NULL;
+void *gbuf = NULL;
 
-// 辅助函数：检查进程名是否在白名单中
+// 辅助函数：检查进程名是否在白名单中（只关心 kvstore 进程）
 static __always_inline bool is_allowed(char* comm) {
     if (comm[0] == 'k' && comm[1] == 'v' && comm[2] == 's' && comm[3] == 't' && comm[4] == 'o' && comm[5] == 'r' && comm[6] == 'e') {
         return true;
@@ -39,7 +41,7 @@ static __always_inline bool is_allowed(char* comm) {
     return false;
 }
 
-// 挂载到 __sys_recvfrom 系统调用入口
+// 挂载到 __sys_recvfrom 系统调用入口：只记录 kvstore 的 recvfrom
 SEC("kprobe/__sys_recvfrom")
 int BPF_KPROBE(recvfrom_entry, int fd, void* buf, size_t size) {
     char comm[16];
@@ -57,7 +59,7 @@ int BPF_KPROBE(recvfrom_entry, int fd, void* buf, size_t size) {
     return 0;
 }
 
-// 挂载到 __sys_recvfrom 系统调用返回
+// 挂载到 __sys_recvfrom 系统调用返回：把本次 recvfrom 的数据抄到 event->data
 SEC("kretprobe/__sys_recvfrom")
 int BPF_KRETPROBE(recvfrom_exit, long ret) {
     struct event* e;
