@@ -24,7 +24,7 @@ extern void aof_io_uring_poll_completions(void);
                                    // ✅ 新增：限制每次最多接收 64KB
 #define MAX_RECV_CHUNK (64 * 1024) // 64KB
 
-#define MAX_PORTS 20
+#define MAX_PORTS 3
 
 #define TIME_SUB_MS(tv1, tv2) ((tv1.tv_sec - tv2.tv_sec) * 1000 + (tv1.tv_usec - tv2.tv_usec) / 1000)
 
@@ -63,7 +63,10 @@ static int peer_is_master_ip(int fd) {
         return 0;
     }
     struct in_addr master_addr;
-    if (inet_aton(MASTER_IP, &master_addr) == 0) {
+    // if (inet_aton(MASTER_IP, &master_addr) == 0) {
+    //     return 0;
+    // }
+    if (inet_aton(g_kvs_config.master_host, &master_addr) == 0) {
         return 0;
     }
     return peer.sin_addr.s_addr == master_addr.s_addr;
@@ -149,7 +152,8 @@ static int recv_n(int fd, char* msg, int max_need) {
 
     while (recv_len < max_need) {
         // [修复] 这里只能读剩余需要的字节，不能固定 BUFFER_LENGTH
-        int limit = BUFFER_LENGTH < (max_need - recv_len) ? BUFFER_LENGTH : (max_need - recv_len);
+        // int limit = BUFFER_LENGTH < (max_need - recv_len) ? BUFFER_LENGTH : (max_need - recv_len);
+        int limit = g_kvs_config.recv_chunk < (max_need - recv_len) ? g_kvs_config.recv_chunk : (max_need - recv_len);
         ssize_t ret = recv(fd, msg + recv_len, limit, 0);
 
         if (ret == 0)
@@ -559,14 +563,15 @@ int recv_cb(int fd) {
         responses_collection_clear(&responses);
     }
 
-#if (REPLICATION_ROLE == ROLE_SLAVE)
-    /* 从机：对“来自主机 IP 的复制/同步连接”静默处理（不回话）。
-     * 变更原因：不再要求从机启动时反向连接主机来建立/维持 g_master_fd。
-     */
-    if (peer_is_master_ip(fd)) {
-        clean_conn_list_send(c); // 销毁 kvs_request 产生的回复内存
+
+    if (!g_kvs_config.replica_is_master) {
+        /* 从机：对“来自主机 IP 的复制/同步连接”静默处理（不回话）。
+         * 变更原因：不再要求从机启动时反向连接主机来建立/维持 g_master_fd。
+         */
+        if (peer_is_master_ip(fd)) {
+            clean_conn_list_send(c); // 销毁 kvs_request 产生的回复内存
+        }
     }
-#endif
 
     // [修复] 指针判断不能用 >0
     if (c->wbuffer != NULL && c->wlength > 0) {
@@ -625,16 +630,29 @@ int send_cb(int fd) {
 int init_server(unsigned short port) {
 
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
+    if (sockfd < 0) {
+        printf("socket failed: %s\n", strerror(errno));
+        return -1;
+    }
 
     struct sockaddr_in servaddr;
     servaddr.sin_family = AF_INET;
-    servaddr.sin_addr.s_addr = htonl(INADDR_ANY); // 0.0.0.0
-    servaddr.sin_port = htons(port);              // 0-1023,
+    // servaddr.sin_addr.s_addr = htonl(INADDR_ANY); // 0.0.0.0
+    // servaddr.sin_port = htons(port);              // 0-1023,
+    if (inet_aton(g_kvs_config.bind, &servaddr.sin_addr) == 0) {
+        printf("invalid bind address: %s\n", g_kvs_config.bind);
+        close(sockfd);
+        return -1;
+    }
+    servaddr.sin_port = htons(port);
 
     if (-1 == bind(sockfd, (struct sockaddr*)&servaddr, sizeof(struct sockaddr))) {
         printf("bind failed: %s\n", strerror(errno));
+        close(sockfd);
+        return -1;
     }
 
+    //listen第二个参数内核中已完成握手、等待程序处理的连接队列长度
     listen(sockfd, 10);
     // printf("listen finshed: %d\n", sockfd); // 3
 

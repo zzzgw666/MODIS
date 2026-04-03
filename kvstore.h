@@ -8,6 +8,8 @@
 #include"Mem_pool.h"
 #include <stdint.h>    // 必须！定义了 uint32_t
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
+#include"kvs_config.h"
+
 
 #define ENABLE_MEM_LEAK_CHECK 0
 
@@ -21,7 +23,7 @@
 #define NETWORK_PROACTOR    1
 #define NETWORK_NTYCO       2
 
- 
+
 #define NETWORK_SELECT NETWORK_REACTOR
 
 

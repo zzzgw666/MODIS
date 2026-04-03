@@ -50,7 +50,11 @@ static void kvs_pool_init_once(void) {
 }
 
 void* kvs_malloc(size_t size) {
-#if ENABLE_MEM_POOL
+    /* 内存池开关改为运行时配置 mem-pool（替代 ENABLE_MEM_POOL 宏）。 */
+    if (!g_kvs_config.mem_pool) {
+        return malloc(size);
+    }
+
     kvs_pool_init_once();
 
     /* 如果内存池创建失败，就退回到系统 malloc */
@@ -58,10 +62,6 @@ void* kvs_malloc(size_t size) {
         return malloc(size);
     }
     return mp_calloc(&g_kvs_pool, size);
-
-#else
-    return malloc(size);
-#endif
 }
 
 void kvs_free(void* ptr) {
@@ -69,13 +69,15 @@ void kvs_free(void* ptr) {
     if (ptr == NULL)
         return;
 
-#if ENABLE_MEM_POOL
-    mp_free_large(&g_kvs_pool, ptr);
+    /* 内存池开关改为运行时配置 mem-pool（替代 ENABLE_MEM_POOL 宏）。 */
+    if (!g_kvs_config.mem_pool) {
+        free(ptr);
+        return;
+    }
 
-#else
-    return free(ptr);
-#endif
+    mp_free_large(&g_kvs_pool, ptr);
 }
+
 
 void destory_msg_buffer(msg_buffer_t* m) {
     if (!m)
@@ -143,11 +145,15 @@ static int kvs_snapshot_save_fork_async(void) {
             _exit(1);
         }
 
-        /* SAVE 路径：把本次版本快照提升为正式快照文件 */
-        char snapshot_path[256];
-        snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
-                 LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
-        ret = rename(snapshot_path, LOG_FILE_FULL_PERSISTENCE);
+        char snapshot_path[512];
+        {
+            int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+            if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
+                _exit(1);
+            }
+        }
+
+        ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
         _exit((ret == 0) ? 0 : 1);
     }
     return 0;
@@ -158,8 +164,7 @@ static int kvs_snapshot_save_fork_async(void) {
  * 与 kvs_snapshot_save_fork_async 分开，业务 SAVE 指令不走这里。
  * 主机作为 RDMA 客户端，连接到已在 SYNC_RDMA_PORT 监听的从机。
  */
-#if KVS_FULL_PERSISTENCE
-#define SYNC_RDMA_PORT "2000"
+
 static int kvs_replication_sync_fork(void) {
     kvs_install_sigchld_reaper_once();
 
@@ -176,28 +181,29 @@ static int kvs_replication_sync_fork(void) {
             _exit(1);
 
         /* 计算本次快照文件路径（与 kvs_snapshot_save 内部命名一致） */
-        char snapshot_path[256];
-        snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
-                 LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
-        /* Step 2：先发送本次版本快照文件到从机（主机作为 CLIENT） */
-        ret = kvs_rdma_sync_send(SLAVE_IP, SYNC_RDMA_PORT, snapshot_path);
+        char snapshot_path[512];
+        {
+            int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
+                             g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+            if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
+                _exit(1);
+            }
+        }
+        
+        char rdma_port[16];
+        snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
+        ret = kvs_rdma_sync_send(g_kvs_config.replica_announce_ip, rdma_port, snapshot_path);
         if (ret != 0) {
             _exit(1);
         }
 
         /* Step 3：发送成功后再把本次版本快照提升为正式快照文件 */
-        ret = rename(snapshot_path, LOG_FILE_FULL_PERSISTENCE);
+        ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
         _exit((ret == 0) ? 0 : 1);
     }
 
     return 0;
 }
-#endif
-
-
-
-
-
 
 int kvs_strcmp(msg_buffer_t* a, msg_buffer_t* b) {
 
@@ -489,15 +495,23 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
         msg_buffer_t* cmd_string = tokens[0];
         if (kvs_strcmp(tokens[0], &command_table[i]) == 0) {
-
-#if (USE_STRUCTURE == ENABLE_ARRAY)
-            cmd = i;
-
-#elif (USE_STRUCTURE == ENABLE_RBTREE)
-            cmd = i + 6;
-#elif (USE_STRUCTURE == ENABLE_HASH)
-            cmd = i + 12;
-#endif
+            /* 根据配置选择命令表偏移，替代 USE_STRUCTURE 宏编译期切换 */
+            int offset = 0;
+            switch (g_kvs_config.data_structure) {
+                case KVS_DS_ARRAY:
+                    offset = 0;
+                    break;
+                case KVS_DS_RBTREE:
+                    offset = 6;
+                    break;
+                case KVS_DS_HASH:
+                    offset = 12;
+                    break;
+                default:
+                    offset = 0;
+                    break;
+            }
+            cmd = i + offset;
             break;
         }
     }
@@ -1003,7 +1017,8 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
 #if ENABLE_IO_URING_AOF
     (void)aof_io_uring_submit(msg->msgs, (size_t)msg->mLength);
 #else
-    FILE* file = fopen(LOG_FILE, "ab");
+    // FILE* file = fopen(LOG_FILE, "ab");
+    FILE* file = fopen(g_kvs_config.log_file, "ab");
     if (file == NULL) {
         perror("AOF 刷盘时打开文件失败");
         return;
@@ -1085,12 +1100,7 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
         }
     }
 
-    // // 只对需要持久化的命令进行落盘
-    // if (need_persist && ENABLE_AOF) {
-
-    //     flush_buffer_to_file(msg);
-    // }
-
+  
     return ret;
 }
 
@@ -1382,17 +1392,31 @@ int kvs_protocol_batch_wrapper(char* msg, int* used_length, char** response) {
 int kvs_snapshot_save() {
     kvs_collection_t* collection = NULL;
 
-#if (USE_STRUCTURE == ENABLE_RBTREE)
-    collection = kvs_rbtree_collect_data(&global_rbtree);
-#elif (USE_STRUCTURE == ENABLE_ARRAY)
-    collection = kvs_array_collect_data(&global_array);
-#elif (USE_STRUCTURE == ENABLE_HASH)
-    collection = kvs_hash_collect_data(&global_hash);
-#endif
+    /* 运行时选择从哪种结构收集数据（替代 USE_STRUCTURE 宏） */
+    switch (g_kvs_config.data_structure) {
+    case KVS_DS_RBTREE:
+        collection = kvs_rbtree_collect_data(&global_rbtree);
+        break;
+    case KVS_DS_ARRAY:
+        collection = kvs_array_collect_data(&global_array);
+        break;
+    case KVS_DS_HASH:
+        collection = kvs_hash_collect_data(&global_hash);
+        break;
+    default:
+        collection = kvs_rbtree_collect_data(&global_rbtree);
+        break;
+    }
 
     /* 每次 SAVE 写不同文件：full_persistence.txt.<seq>，避免并发写同一文件导致内容交错 */
-    char snapshot_path[256];
-    snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", LOG_FILE_FULL_PERSISTENCE, g_snapshot_seq);
+    char snapshot_path[512];
+    {
+        int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
+                         g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+        if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
+            return -1;
+        }
+    }
 
     /* collection == NULL 说明数据结构为空，写零字节覆盖旧快照即可 */
     if (collection == NULL) {
@@ -1535,11 +1559,11 @@ int kvs_snapshot_save() {
 #endif
 
 int load_and_replay_commands() {
-
-    printf("[Loader] 开始加载增量持久化日志文件：'%s'\n", LOG_FILE);
-    int fd = open(LOG_FILE, O_RDONLY);
+   
+    printf("[Loader] 开始加载增量持久化日志文件：'%s'\n", g_kvs_config.log_file);
+    int fd = open(g_kvs_config.log_file, O_RDONLY);
     if (fd < 0) {
-        printf("[Loader] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", LOG_FILE);
+        printf("[Loader] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", g_kvs_config.log_file);
         return 0;
     }
 
@@ -1551,7 +1575,7 @@ int load_and_replay_commands() {
     }
 
     if (st.st_size == 0) {
-        printf("[Loader] 日志文件 '%s' 为空，跳过重放。\n", LOG_FILE);
+        printf("[Loader] 日志文件 '%s' 为空，跳过重放。\n", g_kvs_config.log_file);
         close(fd);
         return 0;
     }
@@ -1663,16 +1687,16 @@ int init_kvengine(void) {
     // 创建日志文件（如果不存在）
 #if !ENABLE_IO_URING_AOF
     /* 未开启 io_uring 时，沿用原有 fopen 创建日志文件的逻辑 */
-    FILE* log_file = fopen(LOG_FILE, "a");
+    FILE* log_file = fopen(g_kvs_config.log_file, "a");
     if (log_file == NULL) {
-        fprintf(stderr, "[Init] 警告：无法创建增量持久化日志文件 '%s'\n", LOG_FILE);
+        fprintf(stderr, "[Init] 警告：无法创建增量持久化日志文件 '%s'\n", g_kvs_config.log_file);
     } else {
         fclose(log_file);
-        printf("[Init] 增量持久化日志文件 '%s' 已就绪\n", LOG_FILE);
+        printf("[Init] 增量持久化日志文件 '%s' 已就绪\n", g_kvs_config.log_file);
     }
 #else
     /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
-    if (aof_io_uring_init(LOG_FILE) != 0) {
+    if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
         fprintf(stderr, "[Init] 错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘\n");
     }
 #endif
@@ -1686,26 +1710,33 @@ int init_kvengine(void) {
         }
     }
 
-    FILE* full_persistence_file = fopen(LOG_FILE_FULL_PERSISTENCE, "a");
+    FILE* full_persistence_file = fopen(g_kvs_config.log_file_full_persistence, "a");
     if (full_persistence_file == NULL) {
-        fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", LOG_FILE_FULL_PERSISTENCE);
+        fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", g_kvs_config.log_file_full_persistence);
     } else {
         fclose(full_persistence_file);
-        printf("[Init] 全量持久化日志文件 '%s' 已就绪\n", LOG_FILE_FULL_PERSISTENCE);
+        printf("[Init] 全量持久化日志文件 '%s' 已就绪\n", g_kvs_config.log_file_full_persistence);
     }
 
-#if USE_STRUCTURE == ENABLE_ARRAY
-    memset(&global_array, 0, sizeof(kvs_array_t));
-    kvs_array_creat(&global_array);
-
-#elif USE_STRUCTURE == ENABLE_RBTREE
-    memset(&global_rbtree, 0, sizeof(kvs_rbtree_t));
-    kvs_rbtree_create(&global_rbtree);
-
-#elif USE_STRUCTURE == ENABLE_HASH
-    memset(&global_hash, 0, sizeof(kvs_hash_t));
-    kvs_hash_create(&global_hash);
-#endif
+    /* 运行时选择存储结构（替代 USE_STRUCTURE 宏） */
+    switch (g_kvs_config.data_structure) {
+        case KVS_DS_ARRAY:
+            memset(&global_array, 0, sizeof(kvs_array_t));
+            kvs_array_creat(&global_array);
+            break;
+        case KVS_DS_RBTREE:
+            memset(&global_rbtree, 0, sizeof(kvs_rbtree_t));
+            kvs_rbtree_create(&global_rbtree);
+            break;
+        case KVS_DS_HASH:
+            memset(&global_hash, 0, sizeof(kvs_hash_t));
+            kvs_hash_create(&global_hash);
+            break;
+        default:
+            memset(&global_rbtree, 0, sizeof(kvs_rbtree_t));
+            kvs_rbtree_create(&global_rbtree);
+            break;
+    }
 
     return 0;
 }
@@ -1723,11 +1754,10 @@ int init_kvengine(void) {
  *
  * 读取格式: [4字节长度头][Key的RESP字符串][Value的RESP字符串]
  */
-
 void load_kv_data() {
-    int fd = open(LOG_FILE_FULL_PERSISTENCE, O_RDONLY);
+    int fd = open(g_kvs_config.log_file_full_persistence, O_RDONLY);
     if (fd < 0) {
-        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", g_kvs_config.log_file_full_persistence);
         return;
     }
 
@@ -1739,7 +1769,7 @@ void load_kv_data() {
     }
 
     if (st.st_size == 0) {
-        printf("[Snapshot-Loader] 快照文件 '%s' 为空，跳过加载。\n", LOG_FILE_FULL_PERSISTENCE);
+        printf("[Snapshot-Loader] 快照文件 '%s' 为空，跳过加载。\n", g_kvs_config.log_file_full_persistence);
         close(fd);
         return;
     }
@@ -1833,13 +1863,20 @@ void load_kv_data() {
         cursor++; /* skip '\n' after value bytes */
 
         int ret = -1;
-#if (USE_STRUCTURE == ENABLE_RBTREE)
-        ret = kvs_rbtree_set(&global_rbtree, &key, &value);
-#elif (USE_STRUCTURE == ENABLE_ARRAY)
-        ret = kvs_array_set(&global_array, &key, &value);
-#elif (USE_STRUCTURE == ENABLE_HASH)
-        ret = kvs_hash_set(&global_hash, &key, &value);
-#endif
+        switch (g_kvs_config.data_structure) {
+            case KVS_DS_RBTREE:
+                ret = kvs_rbtree_set(&global_rbtree, &key, &value);
+                break;
+            case KVS_DS_ARRAY:
+                ret = kvs_array_set(&global_array, &key, &value);
+                break;
+            case KVS_DS_HASH:
+                ret = kvs_hash_set(&global_hash, &key, &value);
+                break;
+            default:
+                ret = kvs_rbtree_set(&global_rbtree, &key, &value);
+                break;
+        }
 
         if (ret == 0) {
             count++;
@@ -1880,6 +1917,15 @@ void dest_kvengine(void) {
 
 int main(int argc, char* argv[]) {
 
+    const char* cfgpath = "kvstore.conf";
+    if (kvs_config_load(cfgpath) != 0) {
+        fprintf(stderr, "[config] load failed: %s\n", cfgpath);
+        return 1;
+    }
+
+    fprintf(stdout, "[kvs_config loaded from %s]\n", cfgpath);
+    kvs_config_dump(stdout);
+
     if (argc != 2) {
         return -1;
     }
@@ -1887,8 +1933,9 @@ int main(int argc, char* argv[]) {
     int port = atoi(argv[1]);
 
 
-#if REPLICATION_ROLE == ROLE_SLAVE
-    {
+
+    /* 主从角色以配置文件 replicaof 为准（替代 REPLICATION_ROLE/MASTER_*） */
+    if (!g_kvs_config.replica_is_master) {
         int sync_fd = socket(AF_INET, SOCK_STREAM, 0);
         if (sync_fd < 0) {
             perror("[Slave] socket for SYNC");
@@ -1898,13 +1945,13 @@ int main(int argc, char* argv[]) {
         struct sockaddr_in master_addr;
         memset(&master_addr, 0, sizeof(master_addr));
         master_addr.sin_family = AF_INET;
-        master_addr.sin_port = htons(MASTER_PORT);
-        master_addr.sin_addr.s_addr = inet_addr(MASTER_IP);
+        master_addr.sin_port = htons((unsigned short)g_kvs_config.master_port);
+        master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
 
         while (connect(sync_fd, (struct sockaddr *)&master_addr,
                        sizeof(master_addr)) < 0) {
             printf("[Slave] 无法连接主机 %s:%d，200ms 后重试...\n",
-                   MASTER_IP, MASTER_PORT);
+                   g_kvs_config.master_host, g_kvs_config.master_port);
             close(sync_fd);
             usleep(200 * 1000);
             sync_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1931,10 +1978,13 @@ int main(int argc, char* argv[]) {
 
         close(sync_fd);
         printf("[Slave] SYNC 已触发，开始监听 RDMA 端口等待快照传输...\n");
+
+        char rdma_port[16];
+        snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
+        kvs_rdma_sync_recv(rdma_port, g_kvs_config.log_file_full_persistence);
     }
 
-    kvs_rdma_sync_recv("2000", LOG_FILE_FULL_PERSISTENCE);
-#endif
+
 
 
     init_kvengine();
@@ -1945,17 +1995,21 @@ int main(int argc, char* argv[]) {
 
     load_kv_data();
 
-#if (NETWORK_SELECT == NETWORK_REACTOR)
-    reactor_start(port);
-#endif
-
-#if (NETWORK_SELECT == NETWORK_NTYCO)
-    ntyco_start(port);
-#endif
-
-#if (NETWORK_SELECT == NETWORK_PROACTOR)
-    proactor_start(port);
-#endif
+    /* 网络模型以配置文件 network-mode 为准（替代 NETWORK_SELECT 宏） */
+    switch (g_kvs_config.network_mode) {
+        case KVS_NETWORK_REACTOR:
+            reactor_start((unsigned short)port);
+            break;
+        case KVS_NETWORK_NTYCO:
+            ntyco_start((unsigned short)port);
+            break;
+        case KVS_NETWORK_PROACTOR:
+            proactor_start((unsigned short)port);
+            break;
+        default:
+            fprintf(stderr, "[config] invalid network-mode=%d\n", (int)g_kvs_config.network_mode);
+            return 1;
+    }
 
     dest_kvengine();
 }

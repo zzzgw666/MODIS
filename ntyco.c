@@ -215,7 +215,7 @@ void server(void *arg) {
     }
 }
 
-#if (REPLICATION_ROLE == ROLE_SLAVE)
+// #if (REPLICATION_ROLE == ROLE_SLAVE)
 int ntyco_start(unsigned short port) {
     nty_coroutine *co = NULL;
     nty_coroutine_create(&co, server, &port);
@@ -223,4 +223,4 @@ int ntyco_start(unsigned short port) {
     nty_schedule_run();
     return 0;
 }
-#endif
+// #endif
