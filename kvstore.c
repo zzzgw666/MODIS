@@ -1923,17 +1923,15 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    fprintf(stdout, "[kvs_config loaded from %s]\n", cfgpath);
-    kvs_config_dump(stdout);
-
-    if (argc != 2) {
-        return -1;
+    if (argc == 2) {
+        g_kvs_config.port = atoi(argv[1]);
     }
 
-    int port = atoi(argv[1]);
+    fprintf(stdout, "[kvs_config loaded from %s]\n", cfgpath);
 
+    kvs_config_dump(stdout);
 
-
+    init_kvengine();
     /* 主从角色以配置文件 replicaof 为准（替代 REPLICATION_ROLE/MASTER_*） */
     if (!g_kvs_config.replica_is_master) {
         int sync_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1953,7 +1951,7 @@ int main(int argc, char* argv[]) {
             printf("[Slave] 无法连接主机 %s:%d，200ms 后重试...\n",
                    g_kvs_config.master_host, g_kvs_config.master_port);
             close(sync_fd);
-            usleep(200 * 1000);
+            usleep(20 * 1000);
             sync_fd = socket(AF_INET, SOCK_STREAM, 0);
             if (sync_fd < 0) {
                 perror("[Slave] socket for SYNC");
@@ -1987,7 +1985,7 @@ int main(int argc, char* argv[]) {
 
 
 
-    init_kvengine();
+  
 
     // #if ENABLE_AOF
     // load_and_replay_commands();
@@ -1998,13 +1996,13 @@ int main(int argc, char* argv[]) {
     /* 网络模型以配置文件 network-mode 为准（替代 NETWORK_SELECT 宏） */
     switch (g_kvs_config.network_mode) {
         case KVS_NETWORK_REACTOR:
-            reactor_start((unsigned short)port);
+            reactor_start((unsigned short)g_kvs_config.port);
             break;
         case KVS_NETWORK_NTYCO:
-            ntyco_start((unsigned short)port);
+            ntyco_start((unsigned short)g_kvs_config.port);
             break;
         case KVS_NETWORK_PROACTOR:
-            proactor_start((unsigned short)port);
+            proactor_start((unsigned short)g_kvs_config.port);
             break;
         default:
             fprintf(stderr, "[config] invalid network-mode=%d\n", (int)g_kvs_config.network_mode);
