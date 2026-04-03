@@ -92,7 +92,7 @@ void aof_io_uring_poll_completions(void) {
 
         /* 不论成功失败，都必须释放对应的内存，避免泄漏 */
         aof_free_req(req);
-
+        //告诉内核 “这个完成队列的位空了，可以再放新的东西了
         io_uring_cqe_seen(&g_aof_ring, cqe);
         cqe = NULL;
     }
@@ -126,6 +126,7 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
 
     /* 3. 从 SQ 获取一个条目，准备 write 请求 */
     struct io_uring_sqe* sqe = io_uring_get_sqe(&g_aof_ring);
+
     if (!sqe) {
         /* 队列满，尝试提交一次再试 */
         (void)io_uring_submit(&g_aof_ring);
@@ -139,6 +140,10 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
 
     /* 使用 O_APPEND 打开文件，因此 offset 可以直接给 0，由内核负责追加偏移 */
     io_uring_prep_write(sqe, g_aof_fd, req->buf, req->len, 0);
+
+// 它会把一个指针（这里是 req）存到 SQE 里的一个专用字段里。
+// 等内核处理完这个 I/O 请求，生成 CQE（完成队列条目）时，会把这个指针原封不动地复制到 CQE 里。
+// 你在处理 CQE 时（就是之前那段 aof_io_uring_poll_completions 代码里），可以用 io_uring_cqe_get_data(cqe) 把这个指针拿回来，从而找到对应的 req，然后释放它的内存（aof_free_req(req)）。
     io_uring_sqe_set_data(sqe, req);
 
     int ret = io_uring_submit(&g_aof_ring);
@@ -162,7 +167,8 @@ int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* dat
     /*
      * 全量快照是“覆盖写”语义：
      * 1) 每次提交前先把文件截断为 0，防止新快照更短时留下旧尾巴。
-     * 2) 使用同一个 io_uring ring 提交 offset=0 的 write，不在这里等待完成。
+     * 2) 为了与增量 AOF 的 io_uring 完全隔离，这里为每次快照单独创建一个 io_uring ring，
+     *    并且同步等待本次写入完成后再返回。
      */
     if (g_full_snapshot_fd < 0) {
         g_full_snapshot_fd = open(snapshot_path, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
@@ -200,26 +206,59 @@ int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* dat
     req->len = len;
     memcpy(req->buf, data, len);
 
-    struct io_uring_sqe* sqe = io_uring_get_sqe(&g_aof_ring);
+    struct io_uring snapshot_ring;
+    memset(&snapshot_ring, 0, sizeof(snapshot_ring));
+
+    int qret = io_uring_queue_init(1, &snapshot_ring, 0);
+    if (qret < 0) {
+        fprintf(stderr, "[io_uring_aof] io_uring_queue_init for full snapshot failed: %s\n",
+                strerror(-qret));
+        aof_free_req(req);
+        return -1;
+    }
+
+    struct io_uring_sqe* sqe = io_uring_get_sqe(&snapshot_ring);
     if (!sqe) {
-        (void)io_uring_submit(&g_aof_ring);
-        sqe = io_uring_get_sqe(&g_aof_ring);
-        if (!sqe) {
-            fprintf(stderr, "[io_uring_aof] no available SQE for full snapshot write\n");
-            aof_free_req(req);
-            return -1;
-        }
+        fprintf(stderr, "[io_uring_aof] no SQE for full snapshot write\n");
+        io_uring_queue_exit(&snapshot_ring);
+        aof_free_req(req);
+        return -1;
     }
 
     io_uring_prep_write(sqe, g_full_snapshot_fd, req->buf, req->len, 0);
     io_uring_sqe_set_data(sqe, req);
 
-    int ret = io_uring_submit(&g_aof_ring);
+    int ret = io_uring_submit(&snapshot_ring);
     if (ret < 0) {
         fprintf(stderr, "[io_uring_aof] submit full snapshot write failed: %s\n", strerror(-ret));
+        io_uring_queue_exit(&snapshot_ring);
         aof_free_req(req);
         return -1;
     }
+
+    /* 同步等待本次快照写入完成 */
+    struct io_uring_cqe* cqe = NULL;
+    ret = io_uring_wait_cqe(&snapshot_ring, &cqe);
+    if (ret < 0) {
+        fprintf(stderr, "[io_uring_aof] wait_cqe for full snapshot failed: %s\n", strerror(-ret));
+        io_uring_queue_exit(&snapshot_ring);
+        aof_free_req(req);
+        return -1;
+    }
+
+    if (cqe) {
+        if (cqe->res < 0) {
+            fprintf(stderr, "[io_uring_aof] full snapshot write failed: %s\n", strerror(-cqe->res));
+            io_uring_cqe_seen(&snapshot_ring, cqe);
+            io_uring_queue_exit(&snapshot_ring);
+            aof_free_req(req);
+            return -1;
+        }
+        io_uring_cqe_seen(&snapshot_ring, cqe);
+    }
+
+    io_uring_queue_exit(&snapshot_ring);
+    aof_free_req(req);
 
     return 0;
 }

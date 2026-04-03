@@ -50,7 +50,7 @@ static int g_master_fd = -1; // [从机用] 记录主机
 
 #define ENABLE_AOF 1
 #define ENABLE_FULL_SNAPSHOT 0
-#define ENABLE_IO_URING_AOF 0
+#define ENABLE_IO_URING_AOF 1
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 

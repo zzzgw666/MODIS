@@ -91,14 +91,14 @@ void server_reader(void *arg) {
         int ret = recv(fd, recv_buf, sizeof(recv_buf), 0);
         
         if (ret > 0) {
-            // 2. 调用协议层处理（拼接、解析、生成响应）
-            int wlen = kvs_request(&c, recv_buf, ret);
+            // // 2. 调用协议层处理（拼接、解析、生成响应）
+            // int wlen = kvs_request(&c, recv_buf, ret);
             
-            if (wlen < 0) {
-                // 协议处理失败
-                printf("[NtyCo] Protocol error on fd %d\n", fd);
-                break;
-            }
+            // if (wlen < 0) {
+            //     // 协议处理失败
+            //     printf("[NtyCo] Protocol error on fd %d\n", fd);
+            //     break;
+            // }
 
 #if (REPLICATION_ROLE == ROLE_SLAVE)
             // 从机：对“来自主机 IP 的复制/同步连接”静默处理（不回话）
@@ -108,20 +108,16 @@ void server_reader(void *arg) {
             }
 #endif
             
-            if (wlen > 0) {
-                // 3. 有响应需要发送（传输层负责）
-                int send_ret = ntyco_send_all(fd, &c);
-                if (send_ret < 0) {
-                    printf("[NtyCo] Send failed on fd %d\n", fd);
-                    break;
-                }
-            }
+            // if (wlen > 0) {
+            //     // 3. 有响应需要发送（传输层负责）
+            //     int send_ret = ntyco_send_all(fd, &c);
+            //     if (send_ret < 0) {
+            //         printf("[NtyCo] Send failed on fd %d\n", fd);
+            //         break;
+            //     }
+            // }
             // wlen == 0: 暂时没有完整响应，继续接收
 
-            // 4. 处理完所有命令后（used_rlength == 0），检查是否需要缩容
-            if (c.used_rlength == 0) {
-                init_recv_buffer(&c);
-            }
             
         } else if (ret == 0) {
             // 客户端关闭连接
