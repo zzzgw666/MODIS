@@ -142,8 +142,8 @@ int accept_cb(int fd) {
 // char buffer[BUFFER_LENGTH];
 // 建议把这个通用的清理函数写成这样：
 void clean_conn(int fd) {
-    close(fd);
     epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
+    close(fd);
 }
 
 /* recv 字节：>0=本次读到字节，0=对端关，-1=错误，-2=EAGAIN */
@@ -302,45 +302,46 @@ void Format_Error_Handling(int fd, responses_collection_t* responses) {
     c->ERR_protocol = 1;
 }
 
-/* ================== 无 recv/recvfrom 的快速探测 ==================
- * 变更原因：
- * - recv(MSG_PEEK) 探测会额外触发 recv 系统调用，导致 eBPF（抓 recv/recvfrom）采集到大量“探测噪声”；
- * - 改用 ioctl(FIONREAD) + poll(0ms)，不走 recv/recvfrom，且足够快。
+/*
+ * 读前探测：只用 poll(0ms)，不再 ioctl(FIONREAD)，逻辑尽量短。
  *
- * 返回值约定：
- * - 1: 有数据可读（或 socket 已可读，交给 recv_n 处理 EOF）
- * - 0: 当前无数据
- * - -1: 对端关闭或错误
+ * 职责划分（避免和 poll 较劲）：
+ * - 这里只回答：「现在去 recv 会不会立刻有结果？」——无数据则返回 0，本轮先不 recv。
+ * - 「对端是不是已经关掉」的可靠依据仍是后面 recv_n：返回 0 = EOF，或真正的 recv 错误；
+ *   poll 里的 POLLHUP 等只是辅助提示，不是唯一真理。
+ *
+ * EINTR：fork 子进程退出 → SIGCHLD → 可能打断本次 poll。errno==EINTR 必须重试本次 poll，
+ * 不能当断连（否则误 clean_conn）。专门用 while/重试处理 EINTR 即可。
+ *
+ * 先 POLLIN 再 HUP：半关闭时可能仍有数据在缓冲区内。
+ *
+ * 若不想在业务进程里处理 SIGCHLD：可改为同步 SAVE（不 fork）、或独立进程落盘用管道/套接字汇报、
+ * 或主循环里周期性 waitpid(WNOHANG) 代替信号处理函数——各有代价，与 reactor 探测无关。
  */
 static int has_pending_data(int fd) {
-    int nbytes = 0;
-    if (ioctl(fd, FIONREAD, &nbytes) == 0) {
-        if (nbytes > 0) {
-            return 1;
-        }
+    struct pollfd pfd;
+    memset(&pfd, 0, sizeof(pfd));
+    pfd.fd = fd;
+    pfd.events = POLLIN | POLLHUP | POLLERR;
 
-        /* nbytes==0：可能没数据，也可能 EOF（FIN）。
-         * 用 poll(0ms) 快速判断 HUP/ERR；不调用 recv，避免 eBPF 噪声。
-         */
-        struct pollfd pfd;
-        memset(&pfd, 0, sizeof(pfd));
-        pfd.fd = fd;
-        pfd.events = POLLIN | POLLHUP | POLLERR;
-        int pret = poll(&pfd, 1, 0);
-        if (pret < 0) {
-            return -1;
-        }
-        if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) {
-            return -1;
-        }
-        if (pfd.revents & POLLIN) {
-            return 1;
-        }
-        return 0;
-    }
+    int pret;
+    //排除外界信号干扰
+    do {
+        pret = poll(&pfd, 1, 0);
+    } while (pret < 0 && errno == EINTR);
 
-    /* ioctl 失败：保守视为错误，避免在非预期 fd 类型上卡死 */
-    return -1;
+    if (pret < 0)
+        return -1;
+
+    if (pfd.revents & POLLIN)
+        return 1;
+    if (pfd.revents & POLLNVAL)
+        return -1;
+    if (pfd.revents & POLLERR)
+        return -1;
+    if (pfd.revents & POLLHUP)
+        return -1;
+    return 0;
 }
 
 msg_buffer_t* tokens[10];
