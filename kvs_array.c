@@ -250,3 +250,34 @@ kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst) {
 
     return collection;
 }
+
+#if KVS_FULL_PERSISTENCE
+
+int kvs_array_write_snapshot_to_file(kvs_array_t* inst, FILE* file) {
+    if (inst == NULL || inst->table == NULL) {
+        return -1;
+    }
+    if (!file) {
+        return -1;
+    }
+    for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
+        if (inst->table[i].key == NULL || inst->table[i].value == NULL) {
+            continue;
+        }
+        if (inst->table[i].key->mLength > 0 && inst->table[i].value->mLength > 0) {
+#if ENABLE_IO_URING_AOF
+            if (kvs_snapshot_append_one_kv_fp_uring(inst->table[i].key, inst->table[i].value) != 0) {
+                return -1;
+            }
+#else
+            if (kvs_snapshot_write_kv_record(file, inst->table[i].key, inst->table[i].value) != 0) {
+                return -1;
+            }
+#endif
+        }
+    }
+    return 0;
+}
+
+
+#endif /* KVS_FULL_PERSISTENCE */

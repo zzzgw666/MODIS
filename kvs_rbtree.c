@@ -592,5 +592,38 @@ kvs_collection_t* kvs_rbtree_collect_data(rbtree* T) {
     return collection;
 }
 
+static int rbtree_snapshot_inorder_write(rbtree* T, rbtree_node* node, FILE* file) {
+    if (node == T->nil) {
+        return 0;
+    }
+    if (rbtree_snapshot_inorder_write(T, node->left, file) != 0) {
+        return -1;
+    }
+    if (node->key && node->value && node->key->mLength > 0 && node->value->mLength > 0) {
+#if ENABLE_IO_URING_AOF
+        (void)file;
+        if (kvs_snapshot_append_one_kv_fp_uring(node->key, node->value) != 0) {
+            return -1;
+        }
+#else
+        if (kvs_snapshot_write_kv_record(file, node->key, node->value) != 0) {
+            return -1;
+        }
+#endif
+    }
+    if (rbtree_snapshot_inorder_write(T, node->right, file) != 0) {
+        return -1;
+    }
+    return 0;
+}
 
+int kvs_rbtree_write_snapshot_to_file(rbtree* T, FILE* file) {
+    if (T == NULL || T->root == T->nil) {
+        return 0;
+    }
+    if (!file) {
+        return -1;
+    }
+    return rbtree_snapshot_inorder_write(T, T->root, file);
+}
 #endif

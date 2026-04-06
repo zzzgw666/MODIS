@@ -26,8 +26,173 @@ typedef struct aof_write_req_s {
 /* 全局 io_uring 环与 AOF 日志 fd，仅在 ENABLE_IO_URING_AOF 为 1 时存在 */
 static struct io_uring g_aof_ring;
 static int             g_aof_fd     = -1;
-static int             g_full_snapshot_fd = -1;
 static int             g_aof_inited = 0;
+
+/* ---------- 全量持久化快照专用（与 AOF 完全隔离：独立 ring、独立 fd、前缀 kvs_fp_） ---------- */
+#define KVS_FP_IO_URING_QUEUE_DEPTH 256
+
+typedef struct kvs_fp_write_req_s {
+    char*  buf;
+    size_t len;
+} kvs_fp_write_req_t;
+
+static struct io_uring g_kvs_fp_ring;
+static int             g_kvs_fp_ring_inited = 0;
+static int             g_kvs_fp_fd          = -1;
+static uint64_t        g_kvs_fp_next_off    = 0;
+static unsigned        g_kvs_fp_pending     = 0;
+
+static void kvs_fp_free_req(kvs_fp_write_req_t* req) {
+    if (!req)
+        return;
+    if (req->buf) {
+        kvs_free(req->buf);
+        req->buf = NULL;
+    }
+    kvs_free(req);
+}
+
+int kvs_fp_uring_begin(const char* snapshot_path) {
+    if (!snapshot_path)
+        return -1;
+    if (g_kvs_fp_ring_inited) {
+        fprintf(stderr, "[kvs_fp_uring] nested begin\n");
+        return -1;
+    }
+
+    g_kvs_fp_fd = open(snapshot_path, O_CREAT | O_WRONLY | O_TRUNC | O_CLOEXEC, 0644);
+    if (g_kvs_fp_fd < 0) {
+        perror("[kvs_fp_uring] open snapshot file failed");
+        return -1;
+    }
+
+    int qret = io_uring_queue_init(KVS_FP_IO_URING_QUEUE_DEPTH, &g_kvs_fp_ring, 0);
+    if (qret < 0) {
+        fprintf(stderr, "[kvs_fp_uring] io_uring_queue_init failed: %s\n", strerror(-qret));
+        close(g_kvs_fp_fd);
+        g_kvs_fp_fd = -1;
+        return -1;
+    }
+
+    g_kvs_fp_next_off    = 0;
+    g_kvs_fp_pending     = 0;
+    g_kvs_fp_ring_inited = 1;
+    return 0;
+}
+
+void kvs_fp_uring_poll_completions(void) {
+    if (!g_kvs_fp_ring_inited)
+        return;
+
+    struct io_uring_cqe* cqe = NULL;
+    int                  ret;
+    while ((ret = io_uring_peek_cqe(&g_kvs_fp_ring, &cqe)) == 0 && cqe != NULL) {
+        kvs_fp_write_req_t* req = (kvs_fp_write_req_t*)io_uring_cqe_get_data(cqe);
+        if (cqe->res < 0)
+            fprintf(stderr, "[kvs_fp_uring] write failed: %s\n", strerror(-cqe->res));
+        if (g_kvs_fp_pending > 0)
+            g_kvs_fp_pending--;
+        kvs_fp_free_req(req);
+        io_uring_cqe_seen(&g_kvs_fp_ring, cqe);
+        cqe = NULL;
+    }
+}
+
+int kvs_fp_uring_submit_append(const char* data, size_t len) {
+    if (!g_kvs_fp_ring_inited)
+        return -1;
+    if (len == 0)
+        return 0;
+    if (data == NULL)
+        return -1;
+
+    kvs_fp_write_req_t* req = (kvs_fp_write_req_t*)kvs_malloc(sizeof(kvs_fp_write_req_t));
+    if (!req) {
+        fprintf(stderr, "[kvs_fp_uring] kvs_malloc req failed\n");
+        return -1;
+    }
+    memset(req, 0, sizeof(kvs_fp_write_req_t));
+    req->buf = (char*)kvs_malloc(len);
+    if (!req->buf) {
+        kvs_free(req);
+        return -1;
+    }
+    memcpy(req->buf, data, len);
+    req->len = len;
+
+    uint64_t off = g_kvs_fp_next_off;
+
+    struct io_uring_sqe* sqe = io_uring_get_sqe(&g_kvs_fp_ring);
+    if (!sqe) {
+        (void)io_uring_submit(&g_kvs_fp_ring);
+        sqe = io_uring_get_sqe(&g_kvs_fp_ring);
+        if (!sqe) {
+            fprintf(stderr, "[kvs_fp_uring] no SQE\n");
+            kvs_fp_free_req(req);
+            return -1;
+        }
+    }
+
+    io_uring_prep_write(sqe, g_kvs_fp_fd, req->buf, req->len, off);
+    io_uring_sqe_set_data(sqe, req);
+
+    int sret = io_uring_submit(&g_kvs_fp_ring);
+    if (sret < 0) {
+        fprintf(stderr, "[kvs_fp_uring] submit failed: %s\n", strerror(-sret));
+        kvs_fp_free_req(req);
+        return -1;
+    }
+
+    g_kvs_fp_next_off += len;
+    g_kvs_fp_pending++;
+
+    kvs_fp_uring_poll_completions();
+    return 0;
+}
+
+void kvs_fp_uring_wait_all_completions(void) {
+    if (!g_kvs_fp_ring_inited)
+        return;
+
+    while (g_kvs_fp_pending > 0) {
+        struct io_uring_cqe* cqe = NULL;
+        int ret = io_uring_wait_cqe(&g_kvs_fp_ring, &cqe);
+        if (ret < 0) {
+            fprintf(stderr, "[kvs_fp_uring] wait_cqe failed: %s\n", strerror(-ret));
+            break;
+        }
+        if (cqe) {
+            kvs_fp_write_req_t* req = (kvs_fp_write_req_t*)io_uring_cqe_get_data(cqe);
+            if (cqe->res < 0)
+                fprintf(stderr, "[kvs_fp_uring] write failed: %s\n", strerror(-cqe->res));
+            if (g_kvs_fp_pending > 0)
+                g_kvs_fp_pending--;
+            kvs_fp_free_req(req);
+            io_uring_cqe_seen(&g_kvs_fp_ring, cqe);
+        }
+    }
+    /* 再 peek 一次，避免残留 */
+    kvs_fp_uring_poll_completions();
+}
+
+int kvs_fp_uring_end(void) {
+    if (!g_kvs_fp_ring_inited)
+        return 0;
+
+    kvs_fp_uring_wait_all_completions();
+
+    io_uring_queue_exit(&g_kvs_fp_ring);
+    memset(&g_kvs_fp_ring, 0, sizeof(g_kvs_fp_ring));
+    g_kvs_fp_ring_inited = 0;
+    g_kvs_fp_next_off    = 0;
+    g_kvs_fp_pending     = 0;
+
+    if (g_kvs_fp_fd >= 0) {
+        close(g_kvs_fp_fd);
+        g_kvs_fp_fd = -1;
+    }
+    return 0;
+}
 
 /* 内部辅助：释放单个写请求占用的内存（必须使用 kvs_free 与外部保持一致） */
 static void aof_free_req(aof_write_req_t* req) {
@@ -156,112 +321,6 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
     return 0;
 }
 
-int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len) {
-    if (!g_aof_inited) {
-        return -1;
-    }
-    if (snapshot_path == NULL) {
-        return -1;
-    }
-
-    /*
-     * 全量快照是“覆盖写”语义：
-     * 1) 每次提交前先把文件截断为 0，防止新快照更短时留下旧尾巴。
-     * 2) 为了与增量 AOF 的 io_uring 完全隔离，这里为每次快照单独创建一个 io_uring ring，
-     *    并且同步等待本次写入完成后再返回。
-     */
-    if (g_full_snapshot_fd < 0) {
-        g_full_snapshot_fd = open(snapshot_path, O_CREAT | O_WRONLY | O_CLOEXEC, 0644);
-        if (g_full_snapshot_fd < 0) {
-            perror("[io_uring_aof] open full snapshot file failed");
-            return -1;
-        }
-    }
-
-    if (ftruncate(g_full_snapshot_fd, 0) < 0) {
-        perror("[io_uring_aof] truncate full snapshot file failed");
-        return -1;
-    }
-
-    if (len == 0) {
-        return 0;
-    }
-    if (data == NULL) {
-        return -1;
-    }
-
-    aof_write_req_t* req = (aof_write_req_t*)kvs_malloc(sizeof(aof_write_req_t));
-    if (!req) {
-        fprintf(stderr, "[io_uring_aof] kvs_malloc snapshot req failed\n");
-        return -1;
-    }
-    memset(req, 0, sizeof(aof_write_req_t));
-
-    req->buf = (char*)kvs_malloc(len);
-    if (!req->buf) {
-        fprintf(stderr, "[io_uring_aof] kvs_malloc snapshot buf failed\n");
-        kvs_free(req);
-        return -1;
-    }
-    req->len = len;
-    memcpy(req->buf, data, len);
-
-    struct io_uring snapshot_ring;
-    memset(&snapshot_ring, 0, sizeof(snapshot_ring));
-
-    int qret = io_uring_queue_init(1, &snapshot_ring, 0);
-    if (qret < 0) {
-        fprintf(stderr, "[io_uring_aof] io_uring_queue_init for full snapshot failed: %s\n",
-                strerror(-qret));
-        aof_free_req(req);
-        return -1;
-    }
-
-    struct io_uring_sqe* sqe = io_uring_get_sqe(&snapshot_ring);
-    if (!sqe) {
-        fprintf(stderr, "[io_uring_aof] no SQE for full snapshot write\n");
-        io_uring_queue_exit(&snapshot_ring);
-        aof_free_req(req);
-        return -1;
-    }
-
-    io_uring_prep_write(sqe, g_full_snapshot_fd, req->buf, req->len, 0);
-    io_uring_sqe_set_data(sqe, req);
-
-    int ret = io_uring_submit(&snapshot_ring);
-    if (ret < 0) {
-        fprintf(stderr, "[io_uring_aof] submit full snapshot write failed: %s\n", strerror(-ret));
-        io_uring_queue_exit(&snapshot_ring);
-        aof_free_req(req);
-        return -1;
-    }
-
-    /* 同步等待本次快照写入完成 */
-    struct io_uring_cqe* cqe = NULL;
-    ret = io_uring_wait_cqe(&snapshot_ring, &cqe);
-    if (ret < 0) {
-        fprintf(stderr, "[io_uring_aof] wait_cqe for full snapshot failed: %s\n", strerror(-ret));
-        io_uring_queue_exit(&snapshot_ring);
-        aof_free_req(req);
-        return -1;
-    }
-
-    if (cqe) {
-        if (cqe->res < 0) {
-            fprintf(stderr, "[io_uring_aof] full snapshot write failed: %s\n", strerror(-cqe->res));
-            io_uring_cqe_seen(&snapshot_ring, cqe);
-            io_uring_queue_exit(&snapshot_ring);
-            aof_free_req(req);
-            return -1;
-        }
-        io_uring_cqe_seen(&snapshot_ring, cqe);
-    }
-
-    io_uring_queue_exit(&snapshot_ring);
-    aof_free_req(req);
-
-    return 0;
-}
 
 void aof_io_uring_shutdown(void) {
     if (!g_aof_inited) {
@@ -271,13 +330,13 @@ void aof_io_uring_shutdown(void) {
     /* 先尽可能把 ring 中残留的完成事件处理掉，释放内存 */
     aof_io_uring_poll_completions();
 
+    if (g_kvs_fp_ring_inited) {
+        (void)kvs_fp_uring_end();
+    }
+
     if (g_aof_fd >= 0) {
         close(g_aof_fd);
         g_aof_fd = -1;
-    }
-    if (g_full_snapshot_fd >= 0) {
-        close(g_full_snapshot_fd);
-        g_full_snapshot_fd = -1;
     }
 
     io_uring_queue_exit(&g_aof_ring);
@@ -308,6 +367,27 @@ int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* dat
     (void)snapshot_path;
     (void)data;
     (void)len;
+    return 0;
+}
+
+int kvs_fp_uring_begin(const char* snapshot_path) {
+    (void)snapshot_path;
+    return 0;
+}
+
+void kvs_fp_uring_poll_completions(void) {
+}
+
+int kvs_fp_uring_submit_append(const char* data, size_t len) {
+    (void)data;
+    (void)len;
+    return 0;
+}
+
+void kvs_fp_uring_wait_all_completions(void) {
+}
+
+int kvs_fp_uring_end(void) {
     return 0;
 }
 

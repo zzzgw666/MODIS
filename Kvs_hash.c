@@ -319,6 +319,40 @@ kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash) {
 
     return collection;
 }
+
+
+#if KVS_FULL_PERSISTENCE
+
+int kvs_hash_write_snapshot_to_file(hashtable_t* hash, FILE* file) {
+    if (hash == NULL || hash->nodes == NULL) {
+        return -1;
+    }
+    if (!file) {
+        return -1;
+    }
+    for (int i = 0; i < hash->max_slots; i++) {
+        hashnode_t* node = hash->nodes[i];
+        while (node != NULL) {
+            if (node->key && node->value && node->key->mLength > 0 && node->value->mLength > 0) {
+#if ENABLE_IO_URING_AOF
+                if (kvs_snapshot_append_one_kv_fp_uring(node->key, node->value) != 0) {
+                    return -1;
+                }
+#else
+                if (kvs_snapshot_write_kv_record(file, node->key, node->value) != 0) {
+                    return -1;
+                }
+#endif
+            }
+            node = node->next;
+        }
+    }
+    return 0;
+}
+
+#endif /* KVS_FULL_PERSISTENCE */
+
+
 // /**
 //  * @brief 方案1：将哈希表中的所有键值对以RESP格式写入持久化文件，每对KV前加4字节长度头
 //  *

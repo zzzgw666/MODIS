@@ -50,7 +50,7 @@ static int g_master_fd = -1; // [从机用] 记录主机
 
 #define ENABLE_AOF 1
 #define ENABLE_FULL_SNAPSHOT 0
-#define ENABLE_IO_URING_AOF 1
+#define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 
@@ -86,6 +86,13 @@ typedef struct kvs_pair_collection_s{
 
 int kvs_snapshot_save();
 void load_kv_data();
+
+size_t kvs_snapshot_kv_record_len(int klen, int vlen);
+int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* buf, size_t cap);
+int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* value);
+#if ENABLE_IO_URING_AOF
+int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value);
+#endif
 
 #endif
 
@@ -125,6 +132,7 @@ int kvs_array_del(kvs_array_t *inst, msg_buffer_t *key);
 int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue);
 int kvs_array_exsit(kvs_array_t *inst,msg_buffer_t *key);
 kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
+int kvs_array_write_snapshot_to_file(kvs_array_t* inst, FILE* file);
 #endif
 
 
@@ -176,6 +184,7 @@ int kvs_rbtree_mod(kvs_rbtree_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue)
 int kvs_rbtree_exsit(kvs_rbtree_t *inst,msg_buffer_t *key);
 // int kvs_rbtree_load_in_file(rbtree* T);
 kvs_collection_t* kvs_rbtree_collect_data(rbtree* T);
+int kvs_rbtree_write_snapshot_to_file(rbtree* T, FILE* file);
 #endif
 
 
@@ -214,6 +223,7 @@ typedef struct hashtable_s {
 
 typedef struct hashtable_s kvs_hash_t;
 kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash);
+int kvs_hash_write_snapshot_to_file(hashtable_t* hash, FILE* file);
 // int kvs_hash_load_in_file(hashtable_t *hash);
 int kvs_hash_set(hashtable_t* hash, msg_buffer_t** pkey, msg_buffer_t** pvalue);
 msg_buffer_t* kvs_hash_get(hashtable_t* hash, msg_buffer_t* key);
@@ -270,8 +280,13 @@ void aof_io_uring_poll_completions(void);
 /* 提交一条完整 RESP 命令进行异步 AOF 写盘，接口内部会拷贝数据 */
 int aof_io_uring_submit(const char* cmd, size_t len);
 
-/* 提交一次全量快照覆盖写（截断 + offset=0 写），与增量 AOF 复用同一个 io_uring ring */
-int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len);
+/* 全量持久化专用 io_uring（独立 ring / 前缀 kvs_fp_），仅负责按偏移写缓冲区 */
+int kvs_fp_uring_begin(const char* snapshot_path);
+int kvs_fp_uring_begin_fd(int fd);
+void kvs_fp_uring_poll_completions(void);
+int kvs_fp_uring_submit_append(const char* data, size_t len);
+void kvs_fp_uring_wait_all_completions(void);
+int kvs_fp_uring_end(void);
 
 /* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
 void aof_io_uring_shutdown(void);

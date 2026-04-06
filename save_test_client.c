@@ -933,14 +933,15 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* 收尾 SAVE：只要最后还有未 SAVE 的命令就补一次 */
-    if (since_save > 0 && errors == 0) {
+    /* 收尾 SAVE：无论是否刚好对齐 save_interval，都再 SAVE 一次，确保最后状态落盘 */
+    if (errors == 0) {
         cmd_len = build_save_cmd(cmd_buf);
         if (verbose) printf("[SAVE] final (%d SETs since last save)\n", since_save);
-        if (send_one_cmd(sockfd, cmd_buf, cmd_len, idx, verbose, EXPECT_SAVE_REPLY) < 0) {
+        if (send_one_cmd(sockfd, cmd_buf, cmd_len, idx + 1, verbose, EXPECT_SAVE_REPLY) < 0) {
             errors++;
+        } else {
+            save_count++;
         }
-        save_count++;
     }
 
     gettimeofday(&t_end, NULL);

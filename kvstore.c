@@ -129,35 +129,88 @@ static unsigned long g_snapshot_seq = 0;
 /* @return 0: fork 成功（父进程立即返回；子进程后台落盘）
  *        -1: fork 失败
  */
-static int kvs_snapshot_save_fork_async(void) {
-    kvs_install_sigchld_reaper_once();
 
-    /* 在 fork 前递增序号，保证每次 SAVE 的快照文件名按先后递增 */
+#ifndef ENABLEFORK
+#define ENABLEFORK 1
+#endif
+
+static int kvs_snapshot_save_fork_async(void) {
+#if ENABLEFORK
+    kvs_install_sigchld_reaper_once();
+#endif
+
     g_snapshot_seq++;
 
-    pid_t pid = fork();
-    if (pid < 0) {
+#if ENABLEFORK
+    {
+        pid_t pid = fork();
+        if (pid < 0)
+            return -1;
+        if (pid > 0)
+            return 0;
+    }
+#endif
+
+    int ret = kvs_snapshot_save();
+    if (ret != 0) {
+#if ENABLEFORK
+        _exit(1);
+#else
+        return -1;
+#endif
+    }
+
+    char snapshot_path[512];
+    int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+    if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
+#if ENABLEFORK
+        _exit(1);
+#else
+        return -1;
+#endif
+    }
+
+    ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
+#if ENABLEFORK
+    _exit((ret == 0) ? 0 : 1);
+#else
+    if (ret != 0) {
+        perror("[kvstore] rename snapshot (SAVE)");
         return -1;
     }
-    if (pid == 0) {
-        int ret = kvs_snapshot_save();
-        if (ret != 0) {
-            _exit(1);
-        }
-
-        char snapshot_path[512];
-        {
-            int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
-            if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
-                _exit(1);
-            }
-        }
-
-        ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
-        _exit((ret == 0) ? 0 : 1);
-    }
     return 0;
+#endif
 }
+
+// static int kvs_snapshot_save_fork_async(void) {
+//     kvs_install_sigchld_reaper_once();
+
+//     /* 在 fork 前递增序号，保证每次 SAVE 的快照文件名按先后递增 */
+//     g_snapshot_seq++;
+
+//     pid_t pid = fork();
+//     if (pid < 0) {
+//         return -1;
+//     }
+//     if (pid == 0) {
+//         int ret = kvs_snapshot_save();
+//         if (ret != 0) {
+//             _exit(1);
+//         }
+
+//         char snapshot_path[512];
+//         {
+//             int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+//             if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
+//                 _exit(1);
+//             }
+//         }
+
+//         ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
+//         _exit((ret == 0) ? 0 : 1);
+//     }
+//     return 0;
+// }
 
 /*
  * 主从同步专用 fork：子进程先全量落盘，再通过 RDMA 把快照文件发给从机。
@@ -831,25 +884,104 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
 }
 
 
-int kvs_snapshot_save() {
-    kvs_collection_t* collection = NULL;
+#if KVS_FULL_PERSISTENCE
 
-    /* 运行时选择从哪种结构收集数据（替代 USE_STRUCTURE 宏） */
-    switch (g_kvs_config.data_structure) {
-    case KVS_DS_RBTREE:
-        collection = kvs_rbtree_collect_data(&global_rbtree);
-        break;
-    case KVS_DS_ARRAY:
-        collection = kvs_array_collect_data(&global_array);
-        break;
-    case KVS_DS_HASH:
-        collection = kvs_hash_collect_data(&global_hash);
-        break;
-    default:
-        collection = kvs_rbtree_collect_data(&global_rbtree);
-        break;
+size_t kvs_snapshot_kv_record_len(int klen, int vlen) {
+    size_t k_digits = 1;
+    for (int t = klen; t >= 10; t /= 10) {
+        k_digits++;
     }
+    size_t v_digits = 1;
+    for (int t = vlen; t >= 10; t /= 10) {
+        v_digits++;
+    }
+    return k_digits + 1 + (size_t)klen + 1 + v_digits + 1 + (size_t)vlen + 1;
+}
 
+int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* buf, size_t cap) {
+    if (!key || !value || key->mLength <= 0 || value->mLength <= 0) {
+        return -1;
+    }
+    int klen = key->mLength;
+    int vlen = value->mLength;
+    size_t need = kvs_snapshot_kv_record_len(klen, vlen);
+    if (cap < need) {
+        return -1;
+    }
+    char* p   = buf;
+    size_t rem = cap;
+    int n1 = snprintf(p, rem, "%d\n", klen);
+    if (n1 < 0 || (size_t)n1 >= rem) {
+        return -1;
+    }
+    p += n1;
+    rem -= (size_t)n1;
+    memcpy(p, key->msgs, (size_t)klen);
+    p += klen;
+    rem -= (size_t)klen;
+    *p++ = '\n';
+    rem--;
+    int n2 = snprintf(p, rem, "%d\n", vlen);
+    if (n2 < 0 || (size_t)n2 >= rem) {
+        return -1;
+    }
+    p += n2;
+    rem -= (size_t)n2;
+    memcpy(p, value->msgs, (size_t)vlen);
+    p += vlen;
+    rem -= (size_t)vlen;
+    *p++ = '\n';
+    (void)rem;
+    return (int)(p - buf);
+}
+
+int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* value) {
+    if (!file || !key || !value || key->mLength <= 0 || value->mLength <= 0) {
+        return 0;
+    }
+    if (fprintf(file, "%d\n", key->mLength) < 0) {
+        return -1;
+    }
+    if (fwrite(key->msgs, 1, (size_t)key->mLength, file) != (size_t)key->mLength) {
+        return -1;
+    }
+    if (fputc('\n', file) == EOF) {
+        return -1;
+    }
+    if (fprintf(file, "%d\n", value->mLength) < 0) {
+        return -1;
+    }
+    if (fwrite(value->msgs, 1, (size_t)value->mLength, file) != (size_t)value->mLength) {
+        return -1;
+    }
+    if (fputc('\n', file) == EOF) {
+        return -1;
+    }
+    return 0;
+}
+
+#if ENABLE_IO_URING_AOF
+int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value) {
+    if (!key || !value || key->mLength <= 0 || value->mLength <= 0) {
+        return 0;
+    }
+    size_t total = kvs_snapshot_kv_record_len(key->mLength, value->mLength);
+    char* buf = (char*)kvs_malloc(total);
+    if (buf == NULL) {
+        return -1;
+    }
+    int n = kvs_snapshot_encode_kv_record(key, value, buf, total);
+    if (n < 0) {
+        kvs_free(buf);
+        return -1;
+    }
+    int r = kvs_fp_uring_submit_append(buf, (size_t)n);
+    kvs_free(buf);
+    return r;
+}
+#endif /* ENABLE_IO_URING_AOF */
+
+int kvs_snapshot_save() {
     /* 每次 SAVE 写不同文件：full_persistence.txt.<seq>，避免并发写同一文件导致内容交错 */
     char snapshot_path[512];
     {
@@ -860,143 +992,53 @@ int kvs_snapshot_save() {
         }
     }
 
-    /* collection == NULL 说明数据结构为空，写零字节覆盖旧快照即可 */
-    if (collection == NULL) {
-        FILE* file = fopen(snapshot_path, "wb");
-        if (file == NULL) {
-            return -1;
-        }
-        fclose(file);
-        return 0;
-    }
-
-    /* 新格式：
-     * key_len\n
-     * <key bytes>\n
-     * value_len\n
-     * <value bytes>\n
-     * ... 交替写入
+    /*
+     * 边遍历边写，不再 collect 成链表。格式每行：
+     * key_len\n <key>\n value_len\n <value>\n
      */
 
-    /* 统计总长度（用于 io_uring 需要一段连续 buffer 的场景） */
-    size_t total_len = 0;
-    kvs_pair_t* cur = collection->table;
-    while (cur != NULL) {
-        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
-            int klen = cur->key->mLength;
-            int vlen = cur->value->mLength;
-
-            /* 计算十进制长度字符串占用字节数（不含 '\0'） */
-            size_t k_digits = 1;
-            for (int t = klen; t >= 10; t /= 10)
-                k_digits++;
-            size_t v_digits = 1;
-            for (int t = vlen; t >= 10; t /= 10)
-                v_digits++;
-
-            total_len += k_digits + 1 + (size_t)klen + 1; /* "klen\n" + key + "\n" */
-            total_len += v_digits + 1 + (size_t)vlen + 1; /* "vlen\n" + value + "\n" */
-        }
-        cur = cur->next;
-    }
-
-    /* 没有有效 KV，写空文件覆盖旧快照 */
-    if (total_len == 0) {
-        kvs_pair_t* cleanup = collection->table;
-        while (cleanup != NULL) {
-            kvs_pair_t* temp = cleanup;
-            cleanup = cleanup->next;
-            kvs_free(temp);
-        }
-        kvs_free(collection);
-        FILE* file = fopen(snapshot_path, "wb");
-        if (file == NULL)
-            return -1;
-        fclose(file);
-        return 0;
+    FILE* file = fopen(snapshot_path, "wb");
+    if (file == NULL) {
+        return -1;
     }
 
 #if ENABLE_IO_URING_AOF
-    /* io_uring 路径：构建连续缓冲区后一次性提交覆盖写 */
-    char* buf = (char*)kvs_malloc(total_len);
-    if (buf == NULL) {
-        kvs_pair_t* cleanup = collection->table;
-        while (cleanup != NULL) {
-            kvs_pair_t* temp = cleanup;
-            cleanup = cleanup->next;
-            kvs_free(temp);
-        }
-        kvs_free(collection);
+    if (kvs_fp_uring_begin(snapshot_path) != 0) {
+        fclose(file);
         return -1;
     }
+#endif
 
-    char* p = buf;
-    cur = collection->table;
-    while (cur != NULL) {
-        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
-            int klen = cur->key->mLength;
-            int vlen = cur->value->mLength;
-
-            int n1 = snprintf(p, total_len - (size_t)(p - buf), "%d\n", klen);
-            p += n1;
-            memcpy(p, cur->key->msgs, (size_t)klen);
-            p += klen;
-            *p++ = '\n';
-
-            int n2 = snprintf(p, total_len - (size_t)(p - buf), "%d\n", vlen);
-            p += n2;
-            memcpy(p, cur->value->msgs, (size_t)vlen);
-            p += vlen;
-            *p++ = '\n';
-        }
-
-        kvs_pair_t* temp = cur;
-        cur = cur->next;
-        kvs_free(temp);
+    int wr = 0;
+    switch (g_kvs_config.data_structure) {
+    case KVS_DS_RBTREE:
+        wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
+        break;
+    case KVS_DS_ARRAY:
+        wr = kvs_array_write_snapshot_to_file(&global_array, file);
+        break;
+    case KVS_DS_HASH:
+        wr = kvs_hash_write_snapshot_to_file(&global_hash, file);
+        break;
+    default:
+        wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
+        break;
     }
-    kvs_free(collection);
-
-    if (aof_io_uring_submit_full_snapshot(snapshot_path, buf, total_len) != 0) {
-        kvs_free(buf);
-        return -1;
-    }
-    kvs_free(buf);
-    return 0;
-#else
-    /* 同步写文件：不需要额外构建大 buffer */
-    FILE* file = fopen(snapshot_path, "wb");
-    if (file == NULL) {
-        kvs_pair_t* cleanup = collection->table;
-        while (cleanup != NULL) {
-            kvs_pair_t* temp = cleanup;
-            cleanup = cleanup->next;
-            kvs_free(temp);
-        }
-        kvs_free(collection);
-        return -1;
-    }
-
-    cur = collection->table;
-    while (cur != NULL) {
-        if (cur->key && cur->value && cur->key->mLength > 0 && cur->value->mLength > 0) {
-            fprintf(file, "%d\n", cur->key->mLength);
-            fwrite(cur->key->msgs, 1, (size_t)cur->key->mLength, file);
-            fputc('\n', file);
-
-            fprintf(file, "%d\n", cur->value->mLength);
-            fwrite(cur->value->msgs, 1, (size_t)cur->value->mLength, file);
-            fputc('\n', file);
-        }
-        kvs_pair_t* temp = cur;
-        cur = cur->next;
-        kvs_free(temp);
-    }
-    kvs_free(collection);
 
     fclose(file);
-    return 0;
+
+#if ENABLE_IO_URING_AOF
+    if (wr != 0) {
+        (void)kvs_fp_uring_end();
+        return -1;
+    }
+    return kvs_fp_uring_end();
+#else
+    return wr;
 #endif
 }
+
+#endif /* KVS_FULL_PERSISTENCE */
 
 
 int load_and_replay_commands() {
