@@ -29,6 +29,10 @@ extern void aof_io_uring_poll_completions(void);
 
 #define TIME_SUB_MS(tv1, tv2) ((tv1.tv_sec - tv2.tv_sec) * 1000 + (tv1.tv_usec - tv2.tv_usec) / 1000)
 
+#ifndef ENABLE_REACTOR_ECHO
+#define ENABLE_REACTOR_ECHO 0
+#endif
+
 int accept_cb(int fd);
 int recv_cb(int fd);
 int send_cb(int fd);
@@ -353,6 +357,39 @@ int recv_cb(int fd) {
     struct conn* c = &conn_list[fd];
     int count = 0;
     c->ERR_protocol = 0;
+
+#if ENABLE_REACTOR_ECHO
+    /* 临时 echo 模式：客户端保证单次消息 <= 1024，收到啥回啥。 */
+    {
+        char buf[BUFFER_LENGTH];
+        ssize_t n = recv(fd, buf, sizeof(buf), 0);
+        if (n == 0) {
+            clean_conn(fd);
+            return -1;
+        }
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                return 0;
+            KVS_LOGW_ERRNO("Reactor", "echo recv failed");
+            clean_conn(fd);
+            return -1;
+        }
+
+        clean_conn_list_send(c);
+        c->wbuffer = (char*)kvs_malloc((size_t)n);
+        if (c->wbuffer == NULL) {
+            KVS_LOGW("Reactor", "echo malloc failed, n=%d", (int)n);
+            clean_conn(fd);
+            return -1;
+        }
+        memcpy(c->wbuffer, buf, (size_t)n);
+        c->wlength = (int)n;
+        c->send_length = 0;
+
+        set_event(fd, EPOLLOUT, 0);
+        return (int)n;
+    }
+#endif
 
     for (int i = 0; i < 10; i++) {
         tokens[i] = NULL;
