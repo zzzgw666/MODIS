@@ -380,28 +380,28 @@ static const char *str_ds(kvs_data_structure_t v) {
 
 
 void kvs_config_dump(FILE *fp) {
-    fprintf(fp, "[kvs_config]\n");
-    fprintf(fp, "  bind                      = %s\n", g_kvs_config.bind);
-    fprintf(fp, "  port                      = %d\n", g_kvs_config.port);
-    fprintf(fp, "  loglevel                  = %d (%s)\n", (int)g_kvs_config.loglevel,
+    (void)fp;
+    kvs_log(KVS_LOG_NOTICE, "[kvs_config]\n");
+    kvs_log(KVS_LOG_NOTICE, "  bind                      = %s\n", g_kvs_config.bind);
+    kvs_log(KVS_LOG_NOTICE, "  port                      = %d\n", g_kvs_config.port);
+    kvs_log(KVS_LOG_NOTICE, "  loglevel                  = %d (%s)\n", (int)g_kvs_config.loglevel,
             str_loglevel(g_kvs_config.loglevel));
-    fprintf(fp, "  appendonly                = %d\n", g_kvs_config.appendonly);
-    fprintf(fp, "  log_file                  = %s\n", g_kvs_config.log_file);
-    fprintf(fp, "  log_file_full_persistence= %s\n", g_kvs_config.log_file_full_persistence);
-    fprintf(fp, "  mem_leak_check            = %d\n", g_kvs_config.mem_leak_check);
-    fprintf(fp, "  mem_pool                  = %d\n", g_kvs_config.mem_pool);
-    fprintf(fp, "  max_message_size          = %d\n", g_kvs_config.max_message_size);
-    fprintf(fp, "  max_msg_buffer_length     = %d\n", g_kvs_config.max_msg_buffer_length);
-    fprintf(fp, "  data_structure            = %d (%s)\n", (int)g_kvs_config.data_structure,
+    kvs_log(KVS_LOG_NOTICE, "  appendonly                = %d\n", g_kvs_config.appendonly);
+    kvs_log(KVS_LOG_NOTICE, "  log_file                  = %s\n", g_kvs_config.log_file);
+    kvs_log(KVS_LOG_NOTICE, "  log_file_full_persistence= %s\n", g_kvs_config.log_file_full_persistence);
+    kvs_log(KVS_LOG_NOTICE, "  mem_leak_check            = %d\n", g_kvs_config.mem_leak_check);
+    kvs_log(KVS_LOG_NOTICE, "  mem_pool                  = %d\n", g_kvs_config.mem_pool);
+    kvs_log(KVS_LOG_NOTICE, "  max_message_size          = %d\n", g_kvs_config.max_message_size);
+    kvs_log(KVS_LOG_NOTICE, "  max_msg_buffer_length     = %d\n", g_kvs_config.max_msg_buffer_length);
+    kvs_log(KVS_LOG_NOTICE, "  data_structure            = %d (%s)\n", (int)g_kvs_config.data_structure,
             str_ds(g_kvs_config.data_structure));
-    fprintf(fp, "  network_mode              = %d (%s)\n", (int)g_kvs_config.network_mode,
+    kvs_log(KVS_LOG_NOTICE, "  network_mode              = %d (%s)\n", (int)g_kvs_config.network_mode,
             str_network(g_kvs_config.network_mode));
-    fprintf(fp, "  replica_is_master         = %d\n", g_kvs_config.replica_is_master);
-    fprintf(fp, "  master_host               = %s\n", g_kvs_config.master_host);
-    fprintf(fp, "  master_port               = %d\n", g_kvs_config.master_port);
-    fprintf(fp, "  replica_announce_ip       = %s\n", g_kvs_config.replica_announce_ip);
-    fprintf(fp, "  recv_chunk                = %d\n", g_kvs_config.recv_chunk);
-    fflush(fp);
+    kvs_log(KVS_LOG_NOTICE, "  replica_is_master         = %d\n", g_kvs_config.replica_is_master);
+    kvs_log(KVS_LOG_NOTICE, "  master_host               = %s\n", g_kvs_config.master_host);
+    kvs_log(KVS_LOG_NOTICE, "  master_port               = %d\n", g_kvs_config.master_port);
+    kvs_log(KVS_LOG_NOTICE, "  replica_announce_ip       = %s\n", g_kvs_config.replica_announce_ip);
+    kvs_log(KVS_LOG_NOTICE, "  recv_chunk                = %d\n", g_kvs_config.recv_chunk);
 }
 
 void kvs_log(kvs_loglevel_t level, const char *fmt, ...) {

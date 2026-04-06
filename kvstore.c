@@ -1,5 +1,5 @@
 // #include "server.h"
-
+#include "kvs_log.h"
 #include "kvstore.h"
 #include "kvs_rdma_sync.h"
 #include <assert.h>
@@ -41,7 +41,7 @@ static void kvs_pool_init_once(void) {
         int ret = mp_create(&g_kvs_pool, MP_MAX_ALLOC_FROM_POOL);
         if (ret != 0) {
             /* 这里你可以选择直接 fallback 到 malloc，或者直接报错退出 */
-            fprintf(stderr, "mp_create for kvs failed, fallback to malloc\n");
+            KVS_LOGW("mem-pool", "mp_create for kvs failed, fallback to malloc");
             g_kvs_pool_inited = -1; // 标记失败
             return;
         }
@@ -175,7 +175,7 @@ static int kvs_snapshot_save_fork_async(void) {
     _exit((ret == 0) ? 0 : 1);
 #else
     if (ret != 0) {
-        perror("[kvstore] rename snapshot (SAVE)");
+        KVS_LOGW_ERRNO("SAVE", "rename snapshot (SAVE)");
         return -1;
     }
     return 0;
@@ -873,7 +873,7 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
     // FILE* file = fopen(LOG_FILE, "ab");
     FILE* file = fopen(g_kvs_config.log_file, "ab");
     if (file == NULL) {
-        perror("AOF 刷盘时打开文件失败");
+        KVS_LOGW_ERRNO("AOF", "AOF 刷盘时打开文件失败");
         return;
     }
 
@@ -1043,22 +1043,22 @@ int kvs_snapshot_save() {
 
 int load_and_replay_commands() {
    
-    printf("[Loader] 开始加载增量持久化日志文件：'%s'\n", g_kvs_config.log_file);
+    KVS_LOGI("Loader", "开始加载增量持久化日志文件：'%s'", g_kvs_config.log_file);
     int fd = open(g_kvs_config.log_file, O_RDONLY);
     if (fd < 0) {
-        printf("[Loader] 日志文件 '%s' 不存在或无法打开，作为新服务启动。\n", g_kvs_config.log_file);
+        KVS_LOGI("Loader", "日志文件 '%s' 不存在或无法打开，作为新服务启动。", g_kvs_config.log_file);
         return 0;
     }
 
     struct stat st;
     if (fstat(fd, &st) < 0) {
-        perror("[Loader] 获取日志文件大小失败");
+        KVS_LOGE_ERRNO("Loader", "获取日志文件大小失败");
         close(fd);
         return -1;
     }
 
     if (st.st_size == 0) {
-        printf("[Loader] 日志文件 '%s' 为空，跳过重放。\n", g_kvs_config.log_file);
+        KVS_LOGI("Loader", "日志文件 '%s' 为空，跳过重放。", g_kvs_config.log_file);
         close(fd);
         return 0;
     }
@@ -1066,12 +1066,12 @@ int load_and_replay_commands() {
     size_t file_size = (size_t)st.st_size;
     void* map_base = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (map_base == MAP_FAILED) {
-        perror("[Loader] mmap 日志文件失败");
+        KVS_LOGE_ERRNO("Loader", "mmap 日志文件失败");
         close(fd);
         return -1;
     }
 
-    printf("[Loader] mmap 加载增量日志（大小 %zu 字节），开始重放...\n", file_size);
+    KVS_LOGI("Loader", "mmap 加载增量日志（大小 %zu 字节），开始重放...", file_size);
 
     char* cursor = (char*)map_base;
     char* end = cursor + file_size;
@@ -1108,7 +1108,7 @@ int load_and_replay_commands() {
             cursor += 2;
             tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
             if (!tokens[i]) {
-                printf("tokens[i] malloc 失败\n");
+                KVS_LOGE("Loader", "tokens[%d] malloc 失败", i);
                 // 清理已分配 token + 资源
                 for (int j = 0; j < 10; j++) {
                     if (tokens[j]) {
@@ -1125,7 +1125,7 @@ int load_and_replay_commands() {
             if (!tokens[i]->msgs) {
                 kvs_free(tokens[i]);
                 tokens[i] = NULL;
-                printf("[load_and_replay_commands]: tokens[i]->msgs 分配失败\n");
+                KVS_LOGE("Loader", "tokens[%d]->msgs 分配失败", i);
                 for (int j = 0; j < 10; j++) {
                     if (tokens[j]) {
                         destory_msg_buffer(tokens[j]);
@@ -1146,7 +1146,7 @@ int load_and_replay_commands() {
 
         int ret = kvs_protocol_Execute(tokens, exec_count, NULL);
         if (ret == -1) {
-            printf("[Loader] 警告：重放命令失败，跳过该命令。\n");
+            KVS_LOGW("Loader", "警告：重放命令失败，跳过该命令。");
         } else {
             count++;
         }
@@ -1162,9 +1162,10 @@ int load_and_replay_commands() {
     munmap(map_base, file_size);
     close(fd);
 
-    printf("[Loader] 增量日志重放完毕，共恢复 %d 条有效指令。\n", count);
+    KVS_LOGI("Loader", "增量日志重放完毕，共恢复 %d 条有效指令。", count);
     return 0;
 }
+
 
 int init_kvengine(void) {
     // 创建日志文件（如果不存在）
@@ -1172,33 +1173,33 @@ int init_kvengine(void) {
     /* 未开启 io_uring 时，沿用原有 fopen 创建日志文件的逻辑 */
     FILE* log_file = fopen(g_kvs_config.log_file, "a");
     if (log_file == NULL) {
-        fprintf(stderr, "[Init] 警告：无法创建增量持久化日志文件 '%s'\n", g_kvs_config.log_file);
+        KVS_LOGW("Init", "警告：无法创建增量持久化日志文件 '%s'", g_kvs_config.log_file);
     } else {
         fclose(log_file);
-        printf("[Init] 增量持久化日志文件 '%s' 已就绪\n", g_kvs_config.log_file);
+        KVS_LOGN("Init", "增量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file);
     }
 #else
     /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
     if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
-        fprintf(stderr, "[Init] 错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘\n");
+        KVS_LOGW("Init", "错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘");
     }
 #endif
 
     struct stat dir_st;
     if (stat(KVS_FULL_PERSISTENCE_DIR, &dir_st) != 0) {
         if (mkdir(KVS_FULL_PERSISTENCE_DIR, 0755) != 0) {
-            fprintf(stderr, "[Init] 错误：无法创建全量快照目录 '%s'\n", KVS_FULL_PERSISTENCE_DIR);
+            KVS_LOGW("Init", "错误：无法创建全量快照目录 '%s'", KVS_FULL_PERSISTENCE_DIR);
         } else {
-            printf("[Init] 已创建全量快照目录 '%s'\n", KVS_FULL_PERSISTENCE_DIR);
+            KVS_LOGN("Init", "已创建全量快照目录 '%s'", KVS_FULL_PERSISTENCE_DIR);
         }
     }
 
     FILE* full_persistence_file = fopen(g_kvs_config.log_file_full_persistence, "a");
     if (full_persistence_file == NULL) {
-        fprintf(stderr, "[Init] 警告：无法创建全量持久化日志文件 '%s'\n", g_kvs_config.log_file_full_persistence);
+        KVS_LOGW("Init", "警告：无法创建全量持久化日志文件 '%s'", g_kvs_config.log_file_full_persistence);
     } else {
         fclose(full_persistence_file);
-        printf("[Init] 全量持久化日志文件 '%s' 已就绪\n", g_kvs_config.log_file_full_persistence);
+        KVS_LOGN("Init", "全量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file_full_persistence);
     }
 
     /* 运行时选择存储结构（替代 USE_STRUCTURE 宏） */
@@ -1240,19 +1241,19 @@ int init_kvengine(void) {
 void load_kv_data() {
     int fd = open(g_kvs_config.log_file_full_persistence, O_RDONLY);
     if (fd < 0) {
-        printf("[Snapshot-Loader] 未发现快照文件 '%s'，跳过全量加载。\n", g_kvs_config.log_file_full_persistence);
+        KVS_LOGN("Snapshot-Loader", "未发现快照文件 '%s'，跳过全量加载。", g_kvs_config.log_file_full_persistence);
         return;
     }
 
     struct stat st;
     if (fstat(fd, &st) < 0) {
-        perror("[Snapshot-Loader] 获取快照文件大小失败");
+        KVS_LOGW_ERRNO("Snapshot-Loader", "获取快照文件大小失败");
         close(fd);
         return;
     }
 
     if (st.st_size == 0) {
-        printf("[Snapshot-Loader] 快照文件 '%s' 为空，跳过加载。\n", g_kvs_config.log_file_full_persistence);
+        KVS_LOGN("Snapshot-Loader", "快照文件 '%s' 为空，跳过加载。", g_kvs_config.log_file_full_persistence);
         close(fd);
         return;
     }
@@ -1260,7 +1261,7 @@ void load_kv_data() {
     size_t file_size = (size_t)st.st_size;
     void* map_base = mmap(NULL, file_size, PROT_READ, MAP_PRIVATE, fd, 0);
     if (map_base == MAP_FAILED) {
-        perror("[Snapshot-Loader] mmap 快照文件失败");
+        KVS_LOGW_ERRNO("Snapshot-Loader", "mmap 快照文件失败");
         close(fd);
         return;
     }
@@ -1376,7 +1377,7 @@ void load_kv_data() {
 
     munmap(map_base, file_size);
     close(fd);
-    printf("[Snapshot-Loader] 加载完毕，共从快照恢复 %d 条记录。\n", count);
+    KVS_LOGN("Snapshot-Loader", "加载完毕，共从快照恢复 %d 条记录。", count);
 }
 
 void dest_kvengine(void) {
@@ -1406,7 +1407,7 @@ static int kvs_slave_initial_sync(void) {
 
     int sync_fd = socket(AF_INET, SOCK_STREAM, 0);
     if (sync_fd < 0) {
-        perror("[Slave] socket for SYNC");
+        KVS_LOGW_ERRNO("Slave", "socket for SYNC");
         return -1;
     }
 
@@ -1417,22 +1418,22 @@ static int kvs_slave_initial_sync(void) {
     master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
 
     while (connect(sync_fd, (struct sockaddr*)&master_addr, sizeof(master_addr)) < 0) {
-        printf("[Slave] 无法连接主机 %s:%d，200ms 后重试...\n",
-               g_kvs_config.master_host, g_kvs_config.master_port);
+        KVS_LOGN("Slave", "无法连接主机 %s:%d，200ms 后重试...",
+                 g_kvs_config.master_host, g_kvs_config.master_port);
         close(sync_fd);
         usleep(20 * 1000);
         sync_fd = socket(AF_INET, SOCK_STREAM, 0);
         if (sync_fd < 0) {
-            perror("[Slave] socket for SYNC");
+            KVS_LOGW_ERRNO("Slave", "socket for SYNC");
             return -1;
         }
     }
 
-    printf("[Slave] 已连接主机，发送 SYNC 命令...\n");
+    KVS_LOGN("Slave", "已连接主机，发送 SYNC 命令...");
 
     const char* sync_cmd = "*1\r\n$4\r\nSYNC\r\n";
     if (send(sync_fd, sync_cmd, strlen(sync_cmd), 0) < 0) {
-        perror("[Slave] send SYNC");
+        KVS_LOGW_ERRNO("Slave", "send SYNC");
         close(sync_fd);
         return -1;
     }
@@ -1440,11 +1441,11 @@ static int kvs_slave_initial_sync(void) {
     char resp_buf[256] = {0};
     ssize_t n = recv(sync_fd, resp_buf, sizeof(resp_buf) - 1, 0);
     if (n > 0) {
-        printf("[Slave] 主机响应: %.*s\n", (int)n, resp_buf);
+        KVS_LOGN("Slave", "主机响应: %.*s", (int)n, resp_buf);
     }
 
     close(sync_fd);
-    printf("[Slave] SYNC 已触发，开始监听 RDMA 端口等待快照传输...\n");
+    KVS_LOGN("Slave", "SYNC 已触发，开始监听 RDMA 端口等待快照传输...");
 
     char rdma_port[16];
     snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
@@ -1457,7 +1458,7 @@ int main(int argc, char* argv[]) {
 
     const char* cfgpath = "kvstore.conf";
     if (kvs_config_load(cfgpath) != 0) {
-        fprintf(stderr, "[config] load failed: %s\n", cfgpath);
+        KVS_LOGW("config", "load failed: %s", cfgpath);
         return 1;
     }
 
@@ -1465,7 +1466,7 @@ int main(int argc, char* argv[]) {
         g_kvs_config.port = atoi(argv[1]);
     }
 
-    fprintf(stdout, "[kvs_config loaded from %s]\n", cfgpath);
+    KVS_LOGN("config", "[kvs_config loaded from %s]", cfgpath);
 
     kvs_config_dump(stdout);
 
@@ -1493,7 +1494,7 @@ int main(int argc, char* argv[]) {
             proactor_start((unsigned short)g_kvs_config.port);
             break;
         default:
-            fprintf(stderr, "[config] invalid network-mode=%d\n", (int)g_kvs_config.network_mode);
+            KVS_LOGW("config", "invalid network-mode=%d", (int)g_kvs_config.network_mode);
             return 1;
     }
 

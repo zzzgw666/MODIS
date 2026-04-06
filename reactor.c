@@ -1,4 +1,5 @@
 #include "server.h"
+#include "kvs_log.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
@@ -115,7 +116,7 @@ int accept_cb(int fd) {
     int clientfd = accept(fd, (struct sockaddr*)&clientaddr, &len);
 
     if (clientfd < 0) {
-        printf("accept errno: %d --> %s\n", errno, strerror(errno));
+        KVS_LOGW_ERRNO("Reactor", "accept failed");
         return -1;
     }
 
@@ -132,7 +133,7 @@ int accept_cb(int fd) {
         gettimeofday(&current, NULL);
         int time_used = TIME_SUB_MS(current, begin);
         memcpy(&begin, &current, sizeof(struct timeval));
-        printf("accept finished: %d, time_used: %d\n", clientfd, time_used);
+        KVS_LOGV("Reactor", "accept finished: %d, time_used: %d", clientfd, time_used);
     }
 
     return 0;
@@ -161,7 +162,7 @@ static int recv_n(int fd, char* msg, int max_need) {
         if (ret < 0) {
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 return -2;
-            printf("recv error: ret=%zd, errno=%d, %s\n", ret, errno, strerror(errno));
+            KVS_LOGW_ERRNO("Reactor", "recv error");
             return -1;
         }
 
@@ -606,7 +607,7 @@ int send_cb(int fd) {
             if (errno == EAGAIN || errno == EWOULDBLOCK)
                 return 0; /* 本轮已尽力，等下次 EPOLLOUT */
 
-            printf("send error or client closed: %d\n", fd);
+            KVS_LOGW_ERRNO("Reactor", "send error or client closed");
             clean_conn_list_send(c);
             close(fd);
             epoll_ctl(epfd, EPOLL_CTL_DEL, fd, NULL);
@@ -632,7 +633,7 @@ int init_server(unsigned short port) {
 
     int sockfd = socket(AF_INET, SOCK_STREAM, 0);
     if (sockfd < 0) {
-        printf("socket failed: %s\n", strerror(errno));
+        KVS_LOGW_ERRNO("Reactor", "socket failed");
         return -1;
     }
 
@@ -641,14 +642,14 @@ int init_server(unsigned short port) {
     // servaddr.sin_addr.s_addr = htonl(INADDR_ANY); // 0.0.0.0
     // servaddr.sin_port = htons(port);              // 0-1023,
     if (inet_aton(g_kvs_config.bind, &servaddr.sin_addr) == 0) {
-        printf("invalid bind address: %s\n", g_kvs_config.bind);
+        KVS_LOGW("Reactor", "invalid bind address: %s", g_kvs_config.bind);
         close(sockfd);
         return -1;
     }
     servaddr.sin_port = htons(port);
 
     if (-1 == bind(sockfd, (struct sockaddr*)&servaddr, sizeof(struct sockaddr))) {
-        printf("bind failed: %s\n", strerror(errno));
+        KVS_LOGW_ERRNO("Reactor", "bind failed");
         close(sockfd);
         return -1;
     }
@@ -696,7 +697,7 @@ int reactor_start(unsigned short port) {
                 continue;
             }
             /* 其他错误暂时打印一下，后续有需要可以做更细致处理 */
-            printf("epoll_wait error: %d -> %s\n", errno, strerror(errno));
+            KVS_LOGW_ERRNO("Reactor", "epoll_wait error");
             break;
         }
 
@@ -721,7 +722,7 @@ int reactor_start(unsigned short port) {
         aof_io_uring_poll_completions();
 #endif
     }
-    printf("Reactor 正在关闭...\n");
+    KVS_LOGN("Reactor", "Reactor 正在关闭...");
 
     return 0;
 }

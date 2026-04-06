@@ -14,7 +14,7 @@ FLAGS = -g \
 
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
-       kvs_rdma_sync.c kvs_config.c
+       kvs_rdma_sync.c kvs_config.c kvs_log.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c

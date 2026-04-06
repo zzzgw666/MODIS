@@ -34,7 +34,6 @@ make
 | KVStore | 关闭增量持久化 | 关闭 | SET | 1 | 待测 | 待测 | 待测 | 基线（无 AOF） |
 | KVStore | 开启增量持久化 | 同步 fwrite | SET | 1 | 待测 | 待测 | 待测 | `ENABLE_IO_URING_AOF=0` |
 | KVStore | 开启增量持久化 | io_uring | SET | 1 | 待测 | 待测 | 待测 | `ENABLE_IO_URING_AOF=1` |
-| Redis | echo | N/A | ECHO | 1 | 待测 | 待测 | 待测 | |
 | Redis | 关闭 AOF | 关闭 | SET | 1 | 待测 | 待测 | 待测 | |
 | Redis | 开启 AOF | AOF | SET | 1 | 待测 | 待测 | 待测 | 需要注明 fsync 策略 |
 
