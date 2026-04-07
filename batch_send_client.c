@@ -7,6 +7,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <sys/time.h>
+#include <limits.h>
 
 #define SERVER_IP       "127.0.0.1"
 #define SERVER_PORT     2000
@@ -157,7 +158,8 @@ void print_usage(const char *prog) {
     printf("  -m inc|dec   Mode: increment or decrement  [default: inc]\n");
     printf("  -c COUNT     Total commands, must be multiple of 5 [default: 25]\n");
     printf("  -p PORT      Server port                   [default: %d]\n", SERVER_PORT);
-    printf("  -v           Verbose: print batch info\n");
+    printf("  -pip N       Target commands per batch     [default: unlimited, capped by buf]\n");
+    printf("  -v           Verbose: print each batch send (cmd count, bytes, responses)\n");
     printf("  -h           Show this help\n");
     printf("\n");
     printf("Increment group i (5 cmds):\n");
@@ -175,10 +177,11 @@ void print_usage(const char *prog) {
 
 int main(int argc, char **argv) {
 
-    int mode    = MODE_INCREMENT;
-    int count   = 25;
-    int port    = SERVER_PORT;
-    int verbose = 0;
+    int mode     = MODE_INCREMENT;
+    int count    = 25;
+    int port     = SERVER_PORT;
+    int verbose  = 0;
+    int pack_max = INT_MAX;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -197,6 +200,12 @@ int main(int argc, char **argv) {
             if (count <= 0) { fprintf(stderr, "Error: count must be > 0\n"); return 1; }
         } else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "-pip") == 0 && i + 1 < argc) {
+            pack_max = atoi(argv[++i]);
+            if (pack_max <= 0) {
+                fprintf(stderr, "Error: -pip must be > 0\n");
+                return 1;
+            }
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
         } else {
@@ -217,6 +226,10 @@ int main(int argc, char **argv) {
     printf("  Mode:      %s\n", mode == MODE_INCREMENT ? "INCREMENT" : "DECREMENT");
     printf("  Count:     %d commands (%d groups x 5)\n", count, groups);
     printf("  Server:    %s:%d\n", SERVER_IP, port);
+    if (pack_max == INT_MAX)
+        printf("  Pack:      -pip unlimited (only MAXLENGTH %d caps each send)\n", MAXLENGTH);
+    else
+        printf("  Pack:      up to %d commands per batch (MAXLENGTH %d per send)\n", pack_max, MAXLENGTH);
     printf("  BatchBuf:  %d bytes\n", MAXLENGTH);
     printf("========================================\n\n");
 
@@ -249,7 +262,8 @@ int main(int argc, char **argv) {
     struct timeval t_start, t_end;
     gettimeofday(&t_start, NULL);
 
-    for (int g = 1; g <= groups; g++) {
+    int stop = 0;
+    for (int g = 1; g <= groups && !stop; g++) {
 
         char key1[32], key2[32], val[32];
         char tmp[5][256];
@@ -287,25 +301,37 @@ int main(int argc, char **argv) {
             tmp_len[4] = build_resp_cmd(tmp[4], "DEL", key2, NULL);
         }
 
-        /* 算出这一组 5 条命令的总长度 */
-        int group_size = 0;
-        for (int k = 0; k < 5; k++) group_size += tmp_len[k];
+        for (int k = 0; k < 5 && !stop; k++) {
+            int cmd_len = tmp_len[k];
 
-        /* 如果放不下了，先把当前缓冲区刷出去 */
-        if (offset + group_size > MAXLENGTH) {
-            batch_count++;
-            printf("[Flush] batch #%d: %d cmds, %d bytes\n", batch_count, cmds_in_batch, offset);
-            int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose);
-            if (ret < 0) { errors++; break; }
-            total_sent += cmds_in_batch;
-            offset = 0;
-            cmds_in_batch = 0;
-        }
+            if (cmds_in_batch > 0 &&
+                (cmds_in_batch >= pack_max || offset + cmd_len > MAXLENGTH)) {
+                batch_count++;
+                int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose);
+                if (ret < 0) {
+                    errors++;
+                    stop = 1;
+                    break;
+                }
+                total_sent += cmds_in_batch;
+                offset = 0;
+                cmds_in_batch = 0;
+            }
 
-        /* 把 5 条命令追加进缓冲区 */
-        for (int k = 0; k < 5; k++) {
-            memcpy(big_buf + offset, tmp[k], tmp_len[k]);
-            offset += tmp_len[k];
+            if (offset == 0 && cmd_len > MAXLENGTH) {
+                batch_count++;
+                int ret = flush_batch(sockfd, tmp[k], cmd_len, 1, verbose);
+                if (ret < 0) {
+                    errors++;
+                    stop = 1;
+                    break;
+                }
+                total_sent += 1;
+                continue;
+            }
+
+            memcpy(big_buf + offset, tmp[k], cmd_len);
+            offset += cmd_len;
             cmds_in_batch++;
         }
     }
@@ -313,7 +339,6 @@ int main(int argc, char **argv) {
     /* ---- 刷出剩余的命令 ---- */
     if (offset > 0 && cmds_in_batch > 0 && errors == 0) {
         batch_count++;
-        printf("[Flush] batch #%d: %d cmds, %d bytes\n", batch_count, cmds_in_batch, offset);
         int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose);
         if (ret < 0) errors++;
         else total_sent += cmds_in_batch;

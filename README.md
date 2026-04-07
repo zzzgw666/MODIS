@@ -9,6 +9,7 @@ make
 ```
 
 编译完成后会生成以下可执行文件：
+
 - `kvstore` - 主服务器程序
 - `big_send_client` - 批量发送测试客户端
 - `client_single` - 单条发送测试客户端
@@ -23,50 +24,57 @@ make
 ### 1) 增量持久化（AOF）性能对比（对比 `echo` / 开启 / 关闭 / Redis）
 
 说明：
+
 - **echo**：仅测网络/协议回包开销（不落盘、不做复杂业务逻辑），用于做吞吐上限参考。
 - **开启增量持久化**：开启 AOF 落盘路径。
 - **关闭增量持久化**：关闭 AOF 落盘路径，用于对比落盘开销。
 - **Redis**：同样命令/key/value 分布下测得的数据。
 
-| 系统 | 场景 | 落盘方式 | 命令集 | 并发/连接 | QPS | 延迟 p50 (ms) | 延迟 p99 (ms) | 备注 |
-|---|---|---|---|---:|---:|---:|---:|---|
-| KVStore | echo | N/A | ECHO | 1 | 待测 | 待测 | 待测 | 仅网络/协议 |
-| KVStore | 关闭增量持久化 | 关闭 | SET | 1 | 待测 | 待测 | 待测 | 基线（无 AOF） |
-| KVStore | 开启增量持久化 | 同步 fwrite | SET | 1 | 待测 | 待测 | 待测 | `ENABLE_IO_URING_AOF=0` |
-| KVStore | 开启增量持久化 | io_uring | SET | 1 | 待测 | 待测 | 待测 | `ENABLE_IO_URING_AOF=1` |
-| Redis | 关闭 AOF | 关闭 | SET | 1 | 待测 | 待测 | 待测 | |
-| Redis | 开启 AOF | AOF | SET | 1 | 待测 | 待测 | 待测 | 需要注明 fsync 策略 |
+| 系统    | 场景           | 落盘方式    | 命令集      | 并发/连接 |      QPS | 备注                                                                    |
+| ------- | -------------- | ----------- | ----------- | --------: | -------: | ----------------------------------------------------------------------- |
+| KVStore | echo           | N/A         | ECHO        |    200000 | 11008.37 | ./single_send_client -m inc -c 200000 -p 2000                           |
+| KVStore | 关闭增量持久化 | 关闭        | SET/MOD/DEL |    200000 |  9854.16 | ./single_send_client -m inc -c 200000 -p 2000                           |
+| KVStore | 开启增量持久化 | 同步 fwrite | SET/MOD/DEL |    200000 |  8514.62 | ./single_send_client -m inc -c 200000 -p 2000                           |
+| KVStore | 开启增量持久化 | io_uring    | SET/MOD/DEL |    200000 |  8445.59 | ./single_send_client -m inc -c 200000 -p 2000                           |
+| Redis   | 关闭 AOF       | 关闭        | SET/DEL     |    200000 |  9864.36 | ./redis_single_send_client -m inc -c 200000 -p 6379<br />appendonly no  |
+| Redis   | 开启 AOF       | AOF         | SET/DEL     |    200000 |  9549.73 | ./redis_single_send_client -m inc -c 200000 -p 6379<br />appendonly yes |
 
 ### 2) 全量持久化（SAVE）对业务吞吐的影响（固定 100 万条 SET）
 
 严格按你的要求：**固定 SET 总数 = 1,000,000**，比较不同 SAVE 触发频率对吞吐/延迟的影响。
 
-| 系统 | SET 总数 | SAVE 频率（每 N 条 SET 触发 1 次） | 预期 SAVE 次数 | QPS | 延迟 p50 (ms) | 延迟 p99 (ms) | 备注 |
-|---|---:|---:|---:|---:|---:|---:|---|
-| KVStore | 1,000,000 | 不触发（对照组） | 0 | 待测 | 待测 | 待测 | |
-| KVStore | 1,000,000 | 1,000,000（100w 一次 SAVE） | 1 | 待测 | 待测 | 待测 | |
-| KVStore | 1,000,000 | 100,000（10w 一次 SAVE） | 10 | 待测 | 待测 | 待测 | |
-| KVStore | 1,000,000 | 10,000（1w 一次 SAVE） | 100 | 待测 | 待测 | 待测 | **必测** |
-| KVStore | 1,000,000 | 1,000（1k 一次 SAVE） | 1000 | 待测 | 待测 | 待测 | **必测** |
+|  系统  |  SET 总数 | SAVE 频率（每 N 条 SET 触发 1 次） | 预期 SAVE 次数 |   QPS   |                        备                        |
+| :-----: | --------: | :--------------------------------: | :------------: | :------: | :----------------------------------------------: |
+| KVStore | 1,000,000 |         （100w 一次 SAVE）         |       1       | 8944.38 | ./save_test_client -c 1000000 -p 2000 -s 1000000 |
+| KVStore | 1,000,000 |         （10w 一次 SAVE）         |       10       | 8911.39 | ./save_test_client -c 1000000 -p 2000 -s 100000 |
+| KVStore | 1,000,000 |          （1w 一次 SAVE）          |      100      | 9746.11 |  ./save_test_client -c 1000000 -p 2000 -s 10000  |
+| KVStore | 1,000,000 |          （1k 一次 SAVE）          |      1000      | 11924.49 |  ./save_test_client -c 1000000 -p 2000 -s 1000  |
 
 ### 3) 批量处理（Pipeline）对比 Redis pipeline（10/20/40/80/160）
 
 严格按你的要求：pipeline 需要测试 **10、20、40、80、160** 条/批，对比 Redis 同样批大小下的吞吐差异。
 
-| 系统 | 模式 | 每批条数 | 总请求数 | QPS | 延迟 p50 (ms) | 延迟 p99 (ms) | 备注 |
-|---|---|---:|---:|---:|---:|---:|---|
-| KVStore | 批量处理 | 10 | 待测 | 待测 | 待测 | 待测 | |
-| KVStore | 批量处理 | 20 | 待测 | 待测 | 待测 | 待测 | |
-| KVStore | 批量处理 | 40 | 待测 | 待测 | 待测 | 待测 | |
-| KVStore | 批量处理 | 80 | 待测 | 待测 | 待测 | 待测 | |
-| KVStore | 批量处理 | 160 | 待测 | 待测 | 待测 | 待测 | |
-| Redis | pipeline | 10 | 待测 | 待测 | 待测 | 待测 | |
-| Redis | pipeline | 20 | 待测 | 待测 | 待测 | 待测 | |
-| Redis | pipeline | 40 | 待测 | 待测 | 待测 | 待测 | |
-| Redis | pipeline | 80 | 待测 | 待测 | 待测 | 待测 | |
-| Redis | pipeline | 160 | 待测 | 待测 | 待测 | 待测 | |
+| 系统    | 模式     | 每批条数 | 总请求数 |   命令集   |       QPS |                             备注                             |
+| ------- | -------- | -------: | -------: | :---------: | --------: | :----------------------------------------------------------: |
+| KVStore | 批量处理 |       10 |     100w | SET/MOD/DEL |  65976.12 |    ./batch_send_client -m inc -c 1000000 -pip 10 -p 2000    |
+| KVStore | 批量处理 |       20 |     100w | SET/MOD/DEL |  83626.02 |    ./batch_send_client -m inc -c 1000000 -pip 20 -p 2000    |
+| KVStore | 批量处理 |       40 |     100w | SET/MOD/DEL |  97456.39 |    ./batch_send_client -m inc -c 1000000 -pip 40 -p 2000    |
+| KVStore | 批量处理 |       80 |     100w | SET/MOD/DEL | 107561.58 |    ./batch_send_client -m inc -c 1000000 -pip 80 -p 2000    |
+| KVStore | 批量处理 |      160 |     100w | SET/MOD/DEL | 108330.63 |    ./batch_send_client -m inc -c 1000000 -pip 160 -p 2000    |
+| Redis   | pipeline |       10 |     100w |   SET/DEL   | 117591.72 | ./redis_batch_send_client -m inc -c 1000000 -pip 10 -p 6379 |
+| Redis   | pipeline |       20 |     100w |   SET/DEL   | 206100.58 | ./redis_batch_send_client -m inc -c 1000000 -pip 20 -p 6379 |
+| Redis   | pipeline |       40 |     100w |   SET/DEL   | 295246.53 | ./redis_batch_send_client -m inc -c 1000000 -pip 40 -p 6379 |
+| Redis   | pipeline |       80 |     100w |   SET/DEL   | 498007.97 | ./redis_batch_send_client -m inc -c 1000000 -pip 80 -p 6379 |
+| Redis   | pipeline |      160 |     100w |   SET/DEL   | 630517.02 | ./redis_batch_send_client -m inc -c 1000000 -pip 160 -p 6379 |
 
-> 你要求的“性能数据”我先不编造：表格先画好，后续用真实测试结果填入即可。
+### 4) 主从同步对比（开启 vs 关闭）
+
+说明：在同一套压测命令、并发与网络环境下，对比**启用主从同步（从机 + 复制链路）与关闭主从（仅单机 master，无 replica）**的吞吐。具体命令与 `kvstore.conf` 中 `replicaof` 等配置以你实际测试为准，把结果填入 QPS。（关闭增量持久化）
+
+| 主从同步 | 说明                        | 命令集 | 并发/连接 |  QPS | 备注 |
+| -------- | --------------------------- | ------ | --------: | ---: | ---- |
+| 开启     | 从机接入，主从复制/同步生效 | 待测   |      待测 | 待测 |      |
+| 关闭     | 单机运行，不配置从机/不同步 | 待测   |      待测 | 待测 |      |
 
 ---
 
@@ -77,6 +85,7 @@ make
 **测试目标**：测量批量打包发送 100000 条命令的 QPS 性能
 
 **测试步骤**：
+
 ```bash
 # 启动服务器
 ./kvstore 2000
@@ -99,6 +108,7 @@ make
 **测试目标**：测量单条命令逐个发送的 QPS 性能
 
 **测试步骤**：
+
 ```bash
 # 启动服务器
 ./kvstore 2000
@@ -120,6 +130,7 @@ make
 **测试目标**：验证大文章存储和查询功能，支持包含空格、回车、特殊字符的内容
 
 **测试步骤**：
+
 ```bash
 # 启动服务器
 ./kvstore 2000
@@ -129,6 +140,7 @@ make
 ```
 
 **说明**：
+
 - 测试文章内容位于 `test_article.txt` 文件中
 - 验证 key 和 value 支持空格、回车、特殊字符等复杂内容
 - 测试大文件（最大 10MB）的存储和检索能力
@@ -144,23 +156,24 @@ make
 **测试步骤**：
 
 1. **启动主服务器**
+
    ```bash
    ./kvstore 2000
    ```
-
 2. **编译并运行 eBPF 程序**
+
    ```bash
    cd ebpf_replication
    make
    # 运行 eBPF 程序（具体运行方式根据实现而定）
    ```
-
 3. **启动从服务器并连接 eBPF**
+
    ```bash
    # 从服务器连接到 eBPF，获取主服务器截取的命令数据
    ```
-
 4. **验证同步**
+
    ```bash
    # 在主服务器执行 RSET 操作
    # 在从服务器查询，应能实时获取到主服务器的数据

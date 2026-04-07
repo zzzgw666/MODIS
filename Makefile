@@ -24,7 +24,8 @@ ARTICLE_CLIENT_SRCS     = article_client.c
 CLIENT_SINGLE_SRCS      = client_single.c
 HIREDIS_CLIENT_SRCS     = hiredis_client.c
 SAVE_TEST_CLIENT_SRCS   = save_test_client.c
-
+REDIS_SINGLE_SEND_CLIENT_SRCS = redis_single_send_client.c
+REDIS_BATCH_SEND_CLIENT_SRCS  = redis_batch_send_client.c
 # 最终生成的目标文件名
 TARGET = kvstore
 
@@ -39,13 +40,14 @@ ARTICLE_CLIENT     = article_client
 CLIENT_SINGLE      = client_single
 HIREDIS_CLIENT     = hiredis_client
 SAVE_TEST_CLIENT   = save_test_client
-
+REDIS_SINGLE_SEND_CLIENT = redis_single_send_client
+REDIS_BATCH_SEND_CLIENT  = redis_batch_send_client
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
 # 默认目标 "all"，执行 `make` 时会运行这个
 # 先编译 SUBDIR，然后编译 TARGET，最后编译各客户端
-all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT)
+all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT)
 
 # 如何构建子目录 (SUBDIR)
 # $@ 代表目标名，即 ./NtyCo/
@@ -71,6 +73,14 @@ $(TESTCASE): $(TESTCASE_SRCS)
 
 # 如何构建 single_send_client（逐条发送）
 $(SINGLE_SEND_CLIENT): $(SINGLE_SEND_CLIENT_SRCS)
+	$(CC) -o $@ $^
+
+# 如何构建 redis_single_send_client（逐条发送，MOD 改为 SET，用于压测 Redis）
+$(REDIS_SINGLE_SEND_CLIENT): $(REDIS_SINGLE_SEND_CLIENT_SRCS)
+	$(CC) -o $@ $^
+
+# 如何构建 redis_batch_send_client（打包批量发送，MOD 改为 SET，用于压测 Redis）
+$(REDIS_BATCH_SEND_CLIENT): $(REDIS_BATCH_SEND_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
 # 如何构建 batch_send_client（打包批量发送）
@@ -105,6 +115,6 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
+	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
-		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp
+		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp

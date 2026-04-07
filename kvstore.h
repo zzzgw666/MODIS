@@ -15,7 +15,7 @@
 
 
 
-#define ENABLE_MEM_POOL 0
+
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 
@@ -48,7 +48,6 @@ static int g_master_fd = -1; // [从机用] 记录主机
  *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
  */
 
-#define ENABLE_AOF 1
 #define ENABLE_FULL_SNAPSHOT 0
 #define ENABLE_IO_URING_AOF 0
 
