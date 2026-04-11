@@ -8,10 +8,49 @@
 #include <netinet/in.h>
 #include <sys/time.h>
 #include <limits.h>
+#include <fcntl.h>
 
 #define SERVER_IP       "127.0.0.1"
 #define SERVER_PORT     2000
 #define MAXLENGTH       1000000
+
+/* ====== 可选：dump 客户端发送的原始字节流（用于和 server dump 对比） ====== */
+#define CLIENT_DUMP_DIR   "./"
+#define CLIENT_DUMP_FILE  "recv_demo/batch_send_client_sent.bin"
+#define CLIENT_DUMP_PATH  CLIENT_DUMP_DIR CLIENT_DUMP_FILE
+static int g_dump_send_enabled = 0;
+static int g_dump_send_fd = -1;
+
+static int dump_send_open_if_needed(void) {
+    if (!g_dump_send_enabled) return 0;
+    if (g_dump_send_fd >= 0) return 0;
+    /* 每次运行都覆盖，保证对比干净 */
+    g_dump_send_fd = open(CLIENT_DUMP_PATH, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (g_dump_send_fd < 0) {
+        perror("[Error] open dump file");
+        return -1;
+    }
+    return 0;
+}
+
+static int dump_send_append(const void *buf, int len) {
+    if (!g_dump_send_enabled) return 0;
+    if (!buf || len <= 0) return 0;
+    if (dump_send_open_if_needed() != 0) return -1;
+
+    const char *p = (const char *)buf;
+    int left = len;
+    while (left > 0) {
+        ssize_t n = write(g_dump_send_fd, p, (size_t)left);
+        if (n <= 0) {
+            perror("[Error] write dump file");
+            return -1;
+        }
+        p += (int)n;
+        left -= (int)n;
+    }
+    return 0;
+}
 
 #define MODE_INCREMENT  1
 #define MODE_DECREMENT  2
@@ -107,6 +146,7 @@ int resp_element_length(const char *buf, int len) {
 int flush_batch(int sockfd, char *batch_buf, int batch_len, int cmd_count, int verbose) {
     if (batch_len <= 0 || cmd_count <= 0) return 0;
 
+    if (dump_send_append(batch_buf, batch_len) < 0) return -1;
     if (send_all(sockfd, batch_buf, batch_len) < 0) return -1;
 
     int recv_cap = MAXLENGTH;
@@ -160,6 +200,7 @@ void print_usage(const char *prog) {
     printf("  -p PORT      Server port                   [default: %d]\n", SERVER_PORT);
     printf("  -pip N       Target commands per batch     [default: unlimited, capped by buf]\n");
     printf("  -v           Verbose: print each batch send (cmd count, bytes, responses)\n");
+    printf("  -d           Dump bytes sent by client     [default: off, path: %s]\n", CLIENT_DUMP_PATH);
     printf("  -h           Show this help\n");
     printf("\n");
     printf("Increment group i (5 cmds):\n");
@@ -206,6 +247,8 @@ int main(int argc, char **argv) {
                 fprintf(stderr, "Error: -pip must be > 0\n");
                 return 1;
             }
+        } else if (strcmp(argv[i], "-d") == 0) {
+            g_dump_send_enabled = 1;
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
         } else {
@@ -231,6 +274,10 @@ int main(int argc, char **argv) {
     else
         printf("  Pack:      up to %d commands per batch (MAXLENGTH %d per send)\n", pack_max, MAXLENGTH);
     printf("  BatchBuf:  %d bytes\n", MAXLENGTH);
+    if (g_dump_send_enabled)
+        printf("  DumpSent:  ON  (%s)\n", CLIENT_DUMP_PATH);
+    else
+        printf("  DumpSent:  OFF\n");
     printf("========================================\n\n");
 
     /* ---- 建立连接 ---- */
@@ -362,6 +409,7 @@ int main(int argc, char **argv) {
     printf("========================================\n");
 
     free(big_buf);
+    if (g_dump_send_fd >= 0) close(g_dump_send_fd);
     close(sockfd);
     return 0;
 }
