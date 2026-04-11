@@ -50,7 +50,7 @@ struct conn {
 
 
 
-int init_recv_buffer(struct conn *c);
+int init_recv_buffer();
 void clean_conn_list_recv(struct conn *c);
 void clean_conn_list_send(struct conn *c);
 void clean_conn_list(struct conn *c);

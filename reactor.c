@@ -264,8 +264,9 @@ int responses_collection_pack(responses_collection_t* responses, struct conn* c)
  * - tokens[i] == NULL：说明已被 kvs_filter_protocol 托管并置空，这里不再管
  */
 
-void tokens_clear(msg_buffer_t* tokens[10]) {
-    for (int i = 0; i < 10; i++) {
+void tokens_clear(msg_buffer_t* tokens[10], int cmd_count) {
+    if(cmd_count > 10) cmd_count = 10;
+    for (int i = 0; i < cmd_count; i++) {
         // printf("i: %d\n",i);
         if (!tokens[i])
             continue;
@@ -349,259 +350,334 @@ static int has_pending_data(int fd) {
     return 0;
 }
 
-msg_buffer_t* tokens[10];
+/*********************************************************************************************************** */
 
-responses_collection_t responses = {0};
 
-int recv_cb(int fd) {
-    struct conn* c = &conn_list[fd];
-    int count = 0;
-    c->ERR_protocol = 0;
 
-#if ENABLE_REACTOR_ECHO
-    /* 临时 echo 模式：客户端保证单次消息 <= 1024，收到啥回啥。 */
-    {
-        char buf[BUFFER_LENGTH];
-        ssize_t n = recv(fd, buf, sizeof(buf), 0);
-        if (n == 0) {
-            clean_conn(fd);
-            return -1;
-        }
-        if (n < 0) {
-            if (errno == EAGAIN || errno == EWOULDBLOCK)
-                return 0;
-            KVS_LOGW_ERRNO("Reactor", "echo recv failed");
-            clean_conn(fd);
-            return -1;
-        }
 
-        clean_conn_list_send(c);
-        c->wbuffer = (char*)kvs_malloc((size_t)n);
-        if (c->wbuffer == NULL) {
-            KVS_LOGW("Reactor", "echo malloc failed, n=%d", (int)n);
-            clean_conn(fd);
-            return -1;
-        }
-        memcpy(c->wbuffer, buf, (size_t)n);
-        c->wlength = (int)n;
-        c->send_length = 0;
+typedef struct recv_buffer_s {
+    int actual_length;
+    int used_length;
+    char* buffer;
+} recv_buffer_t;
 
-        set_event(fd, EPOLLOUT, 0);
-        return (int)n;
+recv_buffer_t* ReusableRecvBuffer;
+
+// --- 补充和修正的 init_recv_buffer 函数 ---
+int init_recv_buffer() {
+    // 1. 分配 recv_buffer_t 结构体本身
+    ReusableRecvBuffer = (recv_buffer_t*)kvs_malloc(sizeof(struct recv_buffer_s));
+    // 注意：根据你的要求，这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
+
+    // 2. 分配实际的缓冲区内存
+    ReusableRecvBuffer->buffer = (char*)kvs_malloc(g_kvs_config.recv_chunk);
+    // 注意：同样，这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
+
+    // 3. 初始化结构体成员
+    ReusableRecvBuffer->actual_length = g_kvs_config.recv_chunk; // 初始容量就是 RECV_CHUNK
+    ReusableRecvBuffer->used_length = 0;            // 刚开始使用，已用长度为0
+
+    return 0; // 返回0表示成功
+}
+
+// --- 补充的 recv_buffer_reallocate 扩容函数 ---
+void recv_buffer_Expand(recv_buffer_t * msg){
+    
+    // 用户原始的扩容触发条件：如果当前剩余可用空间大于 RECV_CHUNK，则无需扩容，直接返回。
+    // 这意味着只有当 `msg->actual_length - msg->used_length <= RECV_CHUNK` 时，才进行扩容。
+    if(msg->actual_length - msg->used_length > g_kvs_config.recv_chunk) {
+        return;
     }
-#endif
 
+    // --- 扩容逻辑开始 ---
+    // 计算新的缓冲区容量。按照你提供的 `msg->actual_length * 2` 作为主要策略。
+    int new_capacity = msg->actual_length * 2;
+
+    // 确保新的容量至少能够容纳当前已用数据，并且至少有 RECV_CHUNK 的额外空间
+    // (min_needed_for_future_reads + 1) 是为了确保 new_capacity 严格大于 old_capacity + RECV_CHUNK，
+    // 以便下次进入此函数时能通过 `if(remaining_space > RECV_CHUNK)` 条件。
+    int min_needed_for_future_reads = msg->used_length + g_kvs_config.recv_chunk + 1;
+    if (new_capacity < min_needed_for_future_reads) {
+        new_capacity = min_needed_for_future_reads;
+    }
+
+    // 防止因 `actual_length` 初始值或特殊情况导致 `new_capacity` 过小
+    // 确保最小容量至少为 RECV_CHUNK
+    if (new_capacity < g_kvs_config.recv_chunk) {
+        new_capacity = g_kvs_config.recv_chunk;
+    }
+
+    // 分配新的缓冲区内存
+    char *new_buffer = (char *)kvs_malloc(new_capacity);
+    // 注意：这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
+
+    // 复制旧缓冲区中的现有数据到新缓冲区
+    memcpy(new_buffer, msg->buffer, msg->used_length);
+
+    // 释放旧缓冲区内存
+    // ✅ 与 kvs_malloc 配对应使用 kvs_free，避免混用两套分配器导致未定义行为或统计错误
+    kvs_free(msg->buffer);
+
+    // 更新 msg 指针和容量
+    msg->buffer = new_buffer;
+    msg->actual_length = new_capacity; // 更新实际分配的容量
+}
+
+
+
+/**
+ 获取一条命令里面元素个数（就是获取*号后面的数字的大小）
+ @param cmd_head: 当前要解析的命令的首地址
+ 返回：
+ -1代表消息不全
+ -2代表格式错误
+ */
+int get_substring_number(char** start_iter_p, char* cmd_tail) {
+    //读取数字
+    
+    char *current_iter = *start_iter_p;
+
+    //判断长度是否够判断第一个字符
+    if(current_iter > cmd_tail){
+        return -1;
+    }
+
+    //判断第一个不是数字直接不合法（必须有数字）
+    if(!((*current_iter) >= '0' && (*current_iter) <= '9')){
+        return -2;
+    }
+
+    int cmd_count = 0;
+    //最后两个字符留下判断"\r\n"
+    while(current_iter < cmd_tail - 1) {
+    
+        if ((*current_iter) >= '0' && (*current_iter) <= '9') {
+            cmd_count = cmd_count * 10 + ((*current_iter) - '0');
+            
+            if (cmd_count >= MAX_MESSAGE_SIZE) {
+                printf("cmd_count >= MAX_MESSAGE_SIZE\n");
+                return -2;
+            }
+        } else{
+            break;
+        }
+        current_iter++;
+    }
+    if((*current_iter) >= '0' && (*current_iter) <= '9'){
+        //说明信息还不够
+        return -1;
+    }else if(current_iter + 1 <= cmd_tail && *current_iter == '\r' && *(current_iter + 1) == '\n') {
+        // ✅ 修复：访问 current_iter+1 前先检查边界
+        *start_iter_p = current_iter + 2;
+        //提取数据成功并且掉过"\r\n",返回提取数值大小
+        return cmd_count;
+    } else {
+        //检测出非法字符
+        return -2;
+    }
+}
+
+
+/*
+返回0表示消息不全暂时无法提取，返回-1代表有错误
+*/
+int Judgment_complete(char** cmd_head_p, char* cmd_tail) {
+
+    if (cmd_tail - *cmd_head_p <= 4)
+        return 0;
+
+    char* cmd_current = *cmd_head_p;
+
+    if (*cmd_current != '*') return -1;
+
+    cmd_current++;
+
+    int cmd_count = get_substring_number(&cmd_current, cmd_tail);
+
+    if(cmd_count == -1) return 0;
+    if(cmd_count == -2) return -1;
+
+    if(cmd_count > 3){
+        //命令数组不能太多
+        return -1;
+    }
+
+    for (int i = 0; i < cmd_count; i++) {
+        //判断是否够判断第一个字符$
+        if (cmd_current > cmd_tail)
+            return 0;
+        if (*cmd_current != '$') {
+            return -1;
+        }
+        cmd_current++;
+        int len = get_substring_number(&cmd_current, cmd_tail);
+        if (len == -1)
+            return 0;
+        if (len == -2)
+            return -1;
+        //直接跳过字符内容
+        cmd_current += len;
+        if (cmd_current > cmd_tail - 1)
+            return 0;
+        else if(!(*cmd_current == '\r' && *(cmd_current + 1) == '\n')){
+            return -1;
+        }
+        cmd_current += 2;
+    }
+
+    //返回这个完整版命令的长度（相对起始地址*cmd_head_p）
+    return (cmd_current - *cmd_head_p);
+}
+
+
+
+
+int processInputBuffer(recv_buffer_t* msg, struct conn* c) {
+
+    msg_buffer_t* tokens[10];
     for (int i = 0; i < 10; i++) {
         tokens[i] = NULL;
     }
 
-    while (1) {
-        char tmp[2] = {0};
+    responses_collection_t responses = {0};
 
-        /* 先做一次快速探测，避免直接阻塞在第一个 recv 上 */
-        int probe = has_pending_data(fd);
-        if (probe == 0) {
-            break; // 当前没有新数据，结束本轮
-        }
-        if (probe < 0) {
-            tokens_clear(tokens);
-            responses_collection_clear(&responses);
-            clean_conn(fd);
-            return -1;
+    if (msg->used_length <= 0) {
+        responses_collection_clear(&responses);
+        return 0;
+    }
+
+    char* iter = msg->buffer;
+    /* ✅ 与 Judgment_complete 一致：cmd_tail 为缓冲区最后一个有效字节（含） */
+    char* usedEnd = msg->buffer + msg->used_length - 1;
+
+    //批量拆解并执行每一条命令
+    /* ✅ 原 while(iter < usedEnd) 在 used_length==1 时漏掉唯一字节；改为 <= */
+    while (iter <= usedEnd) {
+
+        int ret = Judgment_complete(&iter, usedEnd);
+
+        if (ret <= 0) {
+            KVS_LOGD("Reactor","Judgment not complete!!!!\n");
+            break;
         }
 
-        count = recv_n(fd, tmp, 1);
-        if (count <= 0) {
-            // [注释] 连接关闭/错误/EAGAIN 都先退出本轮接收
-            if (count == 0 || count == -1) {
-                tokens_clear(tokens); // 错误时及时清理
-                responses_collection_clear(&responses);
-                clean_conn(fd);
-                return -1;
+        int cmd_count = 0;
+        /* ✅ 此时 *iter 为 '*'，与下面解析一致 */
+        while (1) {
+            iter++;
+            if (*iter >= '0' && *iter <= '9') {
+                cmd_count = cmd_count * 10 + (*iter - '0');
+            } else if (*iter == '\r') {
+                iter++;
+                break;
             }
-            break; // -2: 当前无更多可读
         }
+        /* ✅ *3\r\n 结束后 iter 指向 '\n'，必须先跳过才能到下一个 '$' */
+        if (iter <= usedEnd && *iter == '\n')
+            iter++;
 
-        if (tmp[0] == '*') {
-            int cmd_count = 0;
+        for (int i = 0; i < cmd_count; i++) {
+            int str_len = 0;
 
             while (1) {
-                count = recv_n(fd, tmp, 1);
-                if (count <= 0) {
-                    if (count == 0 || count == -1) {
-                        tokens_clear(tokens); // 错误时及时清理
-                        responses_collection_clear(&responses);
-                        clean_conn(fd);
-                        return -1;
-                    }
-                    break; // -2
-                }
-
-                if (tmp[0] >= '0' && tmp[0] <= '9') {
-                    cmd_count = cmd_count * 10 + (tmp[0] - '0');
-                } else if (tmp[0] == '\r') {
-                    count = recv_n(fd, tmp + 1, 1);
-                    if (count <= 0 || tmp[1] != '\n') {
-                        Format_Error_Handling(fd, &responses);
-                    }
-                    break;
-                } else {
-                    Format_Error_Handling(fd, &responses);
+                iter++;
+                if (*iter >= '0' && *iter <= '9') {
+                    str_len = str_len * 10 + (*iter - '0');
+                } else if (*iter == '\r') {
+                    iter++;
                     break;
                 }
             }
+            /* ✅ $len\r\n 之后 iter 指向 '\n'，再前进一字节才是 bulk string 正文起点 */
+            if (iter <= usedEnd && *iter == '\n')
+                iter++;
 
-            if (c->ERR_protocol)
-                break;
-            if (count == -2)
-                break;
+            tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
 
-            if (cmd_count <= 0 || cmd_count > 10) {
-                Format_Error_Handling(fd, &responses);
-                break;
-            }
+            // [修复] +1 方便补 '\0'
+            tokens[i]->msgs = (char*)kvs_malloc((size_t)str_len + 1);
 
-            for (int i = 0; i < cmd_count; i++) {
-                int str_len = 0;
+            memcpy(tokens[i]->msgs, iter, str_len);
 
-                count = recv_n(fd, tmp, 1);
-                if (count <= 0) {
-                    if (count == 0 || count == -1) {
-                        tokens_clear(tokens); // 错误时及时清理
-                        responses_collection_clear(&responses);
-                        clean_conn(fd);
-                        return -1;
-                    }
-                    break; // -2
-                }
+            tokens[i]->mLength = str_len;
 
-                if (tmp[0] == '$') {
-                    while (1) {
-                        count = recv_n(fd, tmp, 1);
-                        if (count <= 0) {
-                            if (count == 0 || count == -1) {
-                                tokens_clear(tokens); // 错误时及时清理
-                                responses_collection_clear(&responses);
-                                clean_conn(fd);
-                                return -1;
-                            }
-                            break; // -2
-                        }
+            tokens[i]->msgs[str_len] = '\0';
 
-                        if (tmp[0] >= '0' && tmp[0] <= '9') {
-                            str_len = str_len * 10 + (tmp[0] - '0');
-                        } else if (tmp[0] == '\r') {
-                            count = recv_n(fd, tmp + 1, 1);
-                            if (count <= 0 || tmp[1] != '\n') {
-                                Format_Error_Handling(fd, &responses);
-                            }
-                            break;
-                        } else {
-                            Format_Error_Handling(fd, &responses);
-                            break;
-                        }
-                    }
+            iter += str_len;
+            iter += 2;
+        }
 
-                    if (c->ERR_protocol || count == -2)
-                        break;
+        msg_buffer_t* single_response = NULL;
+        kvs_filter_protocol(tokens, cmd_count, &single_response);
 
-                    // [修复] 类型应是 msg_buffer_t*
-                    tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
-                    if (!tokens[i]) {
-                        // [修复] 分配失败立即清理已分配内容
-                        for (int j = 0; j < i; j++) {
-                            if (tokens[j]) {
-                                if (tokens[j]->msgs)
-                                    kvs_free(tokens[j]->msgs);
-                                kvs_free(tokens[j]);
-                                tokens[j] = NULL;
-                            }
-                        }
-                        clean_conn(fd);
-                        return -1;
-                    }
+        tokens_clear(tokens, cmd_count);
 
-                    tokens[i]->msgs = NULL;
-                    tokens[i]->mLength = 0;
-
-                    // [修复] +1 方便补 '\0'
-                    tokens[i]->msgs = (char*)kvs_malloc((size_t)str_len + 1);
-
-                    if (!tokens[i]->msgs) {
-                        tokens_clear(tokens); // 错误时及时清理
-                        responses_collection_clear(&responses);
-                        clean_conn(fd);
-                        return -1;
-                    }
-                    tokens[i]->mLength = str_len;
-
-                    // [修复] 目标应是 tokens[i]->msgs，不是 tokens[i]
-                    count = recv_n(fd, tokens[i]->msgs, str_len);
-                    if (count <= 0) {
-                        if (count == 0 || count == -1) {
-                            tokens_clear(tokens); // 错误时及时清理
-                            responses_collection_clear(&responses);
-                            clean_conn(fd);
-                            return -1;
-                        }
-                        break; // -2
-                    }
-                    tokens[i]->msgs[str_len] = '\0';
-
-                    count = recv_n(fd, tmp, 2);
-                    if (count <= 0) {
-                        if (count == 0 || count == -1) {
-                            tokens_clear(tokens); // 错误时及时清理
-                            responses_collection_clear(&responses);
-                            clean_conn(fd);
-                            return -1;
-                        }
-                        break; // -2
-                    }
-
-                    if (tmp[0] != '\r' || tmp[1] != '\n') {
-                        Format_Error_Handling(fd, &responses);
-                        break;
-                    }
-                } else {
-                    Format_Error_Handling(fd, &responses);
-                    break;
-                }
-            }
-
-            if (c->ERR_protocol)
-                break;
-
-            // [约定] kvs_filter_protocol 若接管某个 token，需要把 tokens[i] 置 NULL
-            // printf("count: %d\n", cmd_count);
-            // for (int i = 0; i < cmd_count; i++) {
-            //     printf("token:[%d]:\n[%s]\n", i, tokens[i]->msgs);
-            // }
-            // printf("**********************************************\n");
-            msg_buffer_t* single_response = NULL;
-            kvs_filter_protocol(tokens, cmd_count, &single_response);
-
-            if (single_response) {
-                // printf("single_response: %s\n", single_response->msgs);
-                responses_collection_append(&responses, single_response);
-            }
-            // break;
-
-        } else {
-            Format_Error_Handling(fd, &responses);
-            break;
+        if (single_response) {
+            responses_collection_append(&responses, single_response);
         }
     }
 
-    // printf("responses.total_length %d\n",responses.total_length);
-    // fflush(stdout);
-    // [注释] 只要有收集到响应（正常或错误），就打包到发送缓冲
+    /* ✅ 已消费 [buffer, iter)，尾部半包挪到缓冲区首，避免下次重复解析/无限增长 */
+    {
+        int consumed = (int)(iter - msg->buffer);
+        int remaining = msg->used_length - consumed;
+        if (remaining < 0)
+            remaining = 0;
+        if (remaining > 0 && consumed > 0 && iter > msg->buffer)
+            memmove(msg->buffer, iter, (size_t)remaining);
+        msg->used_length = remaining;
+    }
+
     if (responses.total_length > 0) {
         responses_collection_pack(&responses, c);
     } else {
         responses_collection_clear(&responses);
     }
 
+    tokens_clear(tokens, 10);
+    return 0;
+}
+
+int recv_cb(int fd) {
+
+    struct conn* c = &conn_list[fd];
+
+    int recv_len = 0;
+    for (;;) {
+        if (!has_pending_data(fd))
+            break;
+
+        recv_buffer_Expand(ReusableRecvBuffer);
+
+        /* ✅ 必须 recv 到 buffer+used_length，否则每轮覆盖缓冲区开头，数据全错 */
+        int space = ReusableRecvBuffer->actual_length - ReusableRecvBuffer->used_length;
+        if (space <= 0)
+            break;
+        int ask = g_kvs_config.recv_chunk;
+        if (ask > space)
+            ask = space;
+
+        char* dest = ReusableRecvBuffer->buffer + ReusableRecvBuffer->used_length;
+
+        ssize_t n = recv(fd, dest, (size_t)ask, 0);
+
+        if (n == 0) {
+            /* ✅ 对端关闭应释放连接；返回 0 时上层未 clean，会导致半开 fd */
+            clean_conn(fd);
+            return -1;
+        }
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK)
+                break;
+            KVS_LOGW_ERRNO("Reactor", "recv error");
+            clean_conn(fd);
+            return -1;
+        }
+        ReusableRecvBuffer->used_length += (int)n;
+        recv_len += (int)n;
+    }
+
+    processInputBuffer(ReusableRecvBuffer, c);
 
     if (!g_kvs_config.replica_is_master) {
         /* 从机：对“来自主机 IP 的复制/同步连接”静默处理（不回话）。
@@ -617,15 +693,11 @@ int recv_cb(int fd) {
         // printf("c->wbuffer %s\n", c->wbuffer);
         set_event(fd, EPOLLOUT, 0);
         // printf("set_event\n");
-        fflush(stdout);
     }
 
-    // [按你约定] 末尾再清一次，NULL 的视为已托管，不会重复释放
-    tokens_clear(tokens);
-    // printf("tokens_clear\n");
-    fflush(stdout);
-    return count;
+    return recv_len;
 }
+
 
 int send_cb(int fd) {
     struct conn* c = &conn_list[fd];
@@ -638,6 +710,7 @@ int send_cb(int fd) {
 
     /* 非阻塞 socket：在单次 EPOLLOUT 回调里尽量多 send，直到发完或内核缓冲区满(EAGAIN) */
     while (conn_list[fd].send_length < conn_list[fd].wlength) {
+        
         int need = conn_list[fd].wlength - conn_list[fd].send_length;
         ssize_t n = send(fd, conn_list[fd].wbuffer + conn_list[fd].send_length, (size_t)need, 0);
         if (n <= 0) {
@@ -722,6 +795,11 @@ int reactor_start(unsigned short port) {
     signal(SIGINT, reactor_stop_signal_handler);
     signal(SIGTERM, reactor_stop_signal_handler);
     /* ============================================================= */
+    /* 可复用读缓冲：主循环前初始化一次，避免在 recv_cb 里首次访问时再分配 */
+    if (init_recv_buffer(NULL) != 0) {
+        KVS_LOGW("Reactor", "init_recv_buffer failed");
+        return -1;
+    }
 
     while (g_reactor_running) { // mainloop
 

@@ -56,11 +56,11 @@ make
 
 | 系统    | 模式     | 每批条数 | 总请求数 |   命令集   |       QPS |                             备注                             |
 | ------- | -------- | -------: | -------: | :---------: | --------: | :----------------------------------------------------------: |
-| KVStore | 批量处理 |       10 |     100w | SET/MOD/DEL |  65976.12 |    ./batch_send_client -m inc -c 1000000 -pip 10 -p 2000    |
-| KVStore | 批量处理 |       20 |     100w | SET/MOD/DEL |  83626.02 |    ./batch_send_client -m inc -c 1000000 -pip 20 -p 2000    |
-| KVStore | 批量处理 |       40 |     100w | SET/MOD/DEL |  97456.39 |    ./batch_send_client -m inc -c 1000000 -pip 40 -p 2000    |
-| KVStore | 批量处理 |       80 |     100w | SET/MOD/DEL | 107561.58 |    ./batch_send_client -m inc -c 1000000 -pip 80 -p 2000    |
-| KVStore | 批量处理 |      160 |     100w | SET/MOD/DEL | 108330.63 |    ./batch_send_client -m inc -c 1000000 -pip 160 -p 2000    |
+| KVStore | 批量处理 |       10 |     100w | SET/MOD/DEL | 105396.29 |    ./batch_send_client -m inc -c 1000000 -pip 10 -p 2000    |
+| KVStore | 批量处理 |       20 |     100w | SET/MOD/DEL | 163505.56 |    ./batch_send_client -m inc -c 1000000 -pip 20 -p 2000    |
+| KVStore | 批量处理 |       40 |     100w | SET/MOD/DEL | 233535.73 |    ./batch_send_client -m inc -c 1000000 -pip 40 -p 2000    |
+| KVStore | 批量处理 |       80 |     100w | SET/MOD/DEL | 326477.31 |    ./batch_send_client -m inc -c 1000000 -pip 80 -p 2000    |
+| KVStore | 批量处理 |      160 |     100w | SET/MOD/DEL | 380517.50 |    ./batch_send_client -m inc -c 1000000 -pip 160 -p 2000    |
 | Redis   | pipeline |       10 |     100w |   SET/DEL   | 117591.72 | ./redis_batch_send_client -m inc -c 1000000 -pip 10 -p 6379 |
 | Redis   | pipeline |       20 |     100w |   SET/DEL   | 206100.58 | ./redis_batch_send_client -m inc -c 1000000 -pip 20 -p 6379 |
 | Redis   | pipeline |       40 |     100w |   SET/DEL   | 295246.53 | ./redis_batch_send_client -m inc -c 1000000 -pip 40 -p 6379 |

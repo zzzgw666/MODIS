@@ -4,15 +4,15 @@
 # 服务端进程名
 PROGRAM_NAME="kvstore"
 # 采样时间(秒)
-SAMPLE_TIME=20
+SAMPLE_TIME=10
 # 采样频率 Hz
-SAMPLE_FREQ=3000
+SAMPLE_FREQ=300
 # 输出svg
 OUTPUT_SVG="server_oncpu.svg"
 # FlameGraph 路径
 FLAMEGRAPH_DIR="./FlameGraph"
 # 客户端压测命令
-CLIENT_CMD="./../batch_send_client -m inc -c 3000000 -p 2000 -pip 160"
+CLIENT_CMD="./../batch_send_client -m inc -c 5000000 -p 2000 -pip 160"
 # ============================================================
 
 # 全局保存客户端 PID
