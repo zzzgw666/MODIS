@@ -1,12 +1,24 @@
 #ifndef __SERVER_H__
 #define __SERVER_H__
 
+#include "kvs_log.h"
 #include "kvstore.h"
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
-
-#define BUFFER_LENGTH		1024
-
-
+#define CONNECTION_SIZE 1024
+#define BUFFER_LENGTH 1024
 
 typedef int (*RCALLBACK)(int fd);
 
@@ -24,38 +36,55 @@ typedef struct responses_collection {
 } responses_collection_t;
 
 struct conn {
-	int fd;
-	
+    int fd;
+
     char* rbuffer;
     int alloc_rlength;
-	int used_rlength;
+    int used_rlength;
 
     char* wbuffer;
     int send_length;
     int wlength;
-	int ERR_protocol;
+    int ERR_protocol;
 
     RCALLBACK send_callback;
 
-	union {
-		RCALLBACK recv_callback;
-		RCALLBACK accept_callback;
-	} r_action;
+    union {
+        RCALLBACK recv_callback;
+        RCALLBACK accept_callback;
+    } r_action;
 
-	int status;
+    int status;
 };
 
+extern struct conn conn_list[];
 
+typedef struct recv_buffer_s {
+    int actual_length;
+    int used_length;
+    char* buffer;
+} recv_buffer_t;
 
+int init_recv_buffer(void);
+void clean_conn_list_recv(struct conn* c);
+void clean_conn_list_send(struct conn* c);
+void clean_conn_list(struct conn* c);
+int kvs_request(struct conn* c, char* buffer, int recv_length);
 
+/* 🟢 网络层主从：对端是否为主机 IP（实现见 server.c，供 reactor/ntyco 共用，避免重复定义） */
+int peer_is_master_ip(int fd);
 
-
-int init_recv_buffer();
-void clean_conn_list_recv(struct conn *c);
-void clean_conn_list_send(struct conn *c);
-void clean_conn_list(struct conn *c);
-int kvs_request(struct conn *c, char *buffer, int recv_length);
-
+void responses_collection_append(responses_collection_t* responses, msg_buffer_t* one);
+void responses_collection_clear(responses_collection_t* responses);
+int responses_collection_pack(responses_collection_t* responses, struct conn* c);
+void tokens_clear(msg_buffer_t* tokens[10], int cmd_count);
+int has_pending_data(int fd);
+/* 🟢 全局可读缓冲，定义在 server.c；解析与收包逻辑在同文件 */
+extern recv_buffer_t* ReusableRecvBuffer;
+void recv_buffer_Expand(recv_buffer_t* msg);
+int get_substring_number(char** start_iter_p, char* cmd_tail);
+int Judgment_complete(char** cmd_head_p, char* cmd_tail);
+int processInputBuffer(struct conn* c);
+int send_all(struct conn* c);
+int recv_all(struct conn* c);
 #endif
-
-

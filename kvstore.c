@@ -515,11 +515,28 @@ void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
         destory_msg_buffer(cmd_resp);
     return;
 }
-
 int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
 
     if (content == NULL || content_len <= 0 || response_ptr == NULL) {
         return 0;
+    }
+
+    /* 临时：成功串「OK」用 RESP 简单字符串 +OK\r\n，与 Redis 一致、略省字节 */
+    if (content_len == 2 && content[0] == 'O' && content[1] == 'K') {
+        static const char ok_line[] = "+OK\r\n";
+        const int ok_len = (int)(sizeof(ok_line) - 1);
+        msg_buffer_t *out = (msg_buffer_t *)kvs_malloc(sizeof(msg_buffer_t));
+        if (out == NULL)
+            return -1;
+        out->msgs = (char *)kvs_malloc((size_t)ok_len + 1);
+        if (out->msgs == NULL) {
+            kvs_free(out);
+            return -1;
+        }
+        memcpy(out->msgs, ok_line, (size_t)ok_len + 1);
+        out->mLength = ok_len;
+        *response_ptr = out;
+        return ok_len;
     }
 
     *response_ptr = kvs_build_resp_subString(content, content_len);
@@ -529,6 +546,19 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
 
     return (*response_ptr)->mLength;
 }
+// int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
+
+//     if (content == NULL || content_len <= 0 || response_ptr == NULL) {
+//         return 0;
+//     }
+
+//     *response_ptr = kvs_build_resp_subString(content, content_len);
+//     if (*response_ptr == NULL) {
+//         return -1;
+//     }
+
+//     return (*response_ptr)->mLength;
+// }
 
 /********************************************************************************************************* */
 int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
