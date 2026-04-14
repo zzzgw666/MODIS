@@ -494,10 +494,13 @@ void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 
     int need_persist = 0;
     msg_buffer_t* cmd_resp = NULL;
-    if (!kvs_strcmp(tokens[0], &command_table[0]) || !kvs_strcmp(tokens[0], &command_table[2]) || !kvs_strcmp(tokens[0], &command_table[3])) {
-        cmd_resp = kvs_build_resp_cmd(tokens, count);
-        if (cmd_resp != NULL) {
-            need_persist = 1;
+    
+    if (g_kvs_config.appendonly) {
+        if (!kvs_strcmp(tokens[0], &command_table[0]) || !kvs_strcmp(tokens[0], &command_table[2]) || !kvs_strcmp(tokens[0], &command_table[3])) {
+            cmd_resp = kvs_build_resp_cmd(tokens, count);
+            if (cmd_resp != NULL) {
+                need_persist = 1;
+            }
         }
     }
 
