@@ -143,11 +143,37 @@ int resp_element_length(const char *buf, int len) {
 
 /* ========== 发送整批并接收全部响应 ========== */
 
-int flush_batch(int sockfd, char *batch_buf, int batch_len, int cmd_count, int verbose) {
+int flush_batch(int sockfd, char *batch_buf, int batch_len, int cmd_count, int verbose, int echo_mode) {
     if (batch_len <= 0 || cmd_count <= 0) return 0;
 
     if (dump_send_append(batch_buf, batch_len) < 0) return -1;
     if (send_all(sockfd, batch_buf, batch_len) < 0) return -1;
+
+    if (echo_mode) {
+        /* echo 测试：不解析任何 RESP，只累计接收字节数，直到 == 本批发送字节数 */
+        char *recv_buf = (char *)malloc((size_t)batch_len);
+        if (!recv_buf) { perror("malloc recv"); return -1; }
+
+        int recv_total = 0;
+        while (recv_total < batch_len) {
+            int need = batch_len - recv_total;
+            int n = recv(sockfd, recv_buf + recv_total, (size_t)need, 0);
+            if (n <= 0) {
+                printf("[Error] recv failed (echo mode, got %d/%d bytes)\n", recv_total, batch_len);
+                free(recv_buf);
+                return -1;
+            }
+            recv_total += n;
+        }
+
+        if (verbose) {
+            printf("[Batch] echo sent %d cmds (%d bytes) -> received %d bytes\n",
+                   cmd_count, batch_len, recv_total);
+        }
+
+        free(recv_buf);
+        return cmd_count;
+    }
 
     int recv_cap = MAXLENGTH;
     char *recv_buf = (char *)malloc(recv_cap);
@@ -201,6 +227,7 @@ void print_usage(const char *prog) {
     printf("  -pip N       Target commands per batch     [default: unlimited, capped by buf]\n");
     printf("  -v           Verbose: print each batch send (cmd count, bytes, responses)\n");
     printf("  -d           Dump bytes sent by client     [default: off, path: %s]\n", CLIENT_DUMP_PATH);
+    printf("  -echo        Echo test: require recv bytes == sent bytes per batch\n");
     printf("  -h           Show this help\n");
     printf("\n");
     printf("Increment group i (5 cmds):\n");
@@ -223,6 +250,7 @@ int main(int argc, char **argv) {
     int port     = SERVER_PORT;
     int verbose  = 0;
     int pack_max = INT_MAX;
+    int echo_mode = 0;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
@@ -249,6 +277,8 @@ int main(int argc, char **argv) {
             }
         } else if (strcmp(argv[i], "-d") == 0) {
             g_dump_send_enabled = 1;
+        } else if (strcmp(argv[i], "-echo") == 0) {
+            echo_mode = 1;
         } else if (strcmp(argv[i], "-v") == 0) {
             verbose = 1;
         } else {
@@ -278,6 +308,7 @@ int main(int argc, char **argv) {
         printf("  DumpSent:  ON  (%s)\n", CLIENT_DUMP_PATH);
     else
         printf("  DumpSent:  OFF\n");
+    printf("  EchoMode:  %s\n", echo_mode ? "ON" : "OFF");
     printf("========================================\n\n");
 
     /* ---- 建立连接 ---- */
@@ -354,7 +385,7 @@ int main(int argc, char **argv) {
             if (cmds_in_batch > 0 &&
                 (cmds_in_batch >= pack_max || offset + cmd_len > MAXLENGTH)) {
                 batch_count++;
-                int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose);
+                int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose, echo_mode);
                 if (ret < 0) {
                     errors++;
                     stop = 1;
@@ -367,7 +398,7 @@ int main(int argc, char **argv) {
 
             if (offset == 0 && cmd_len > MAXLENGTH) {
                 batch_count++;
-                int ret = flush_batch(sockfd, tmp[k], cmd_len, 1, verbose);
+                int ret = flush_batch(sockfd, tmp[k], cmd_len, 1, verbose, echo_mode);
                 if (ret < 0) {
                     errors++;
                     stop = 1;
@@ -386,7 +417,7 @@ int main(int argc, char **argv) {
     /* ---- 刷出剩余的命令 ---- */
     if (offset > 0 && cmds_in_batch > 0 && errors == 0) {
         batch_count++;
-        int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose);
+        int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose, echo_mode);
         if (ret < 0) errors++;
         else total_sent += cmds_in_batch;
     }

@@ -12,7 +12,7 @@ OUTPUT_SVG="server_oncpu.svg"
 # FlameGraph 路径
 FLAMEGRAPH_DIR="./FlameGraph"
 # 客户端压测命令
-CLIENT_CMD="./../batch_send_client -m inc -c 5000000 -p 2000 -pip 160"
+CLIENT_CMD="./../batch_send_client -m inc -c 10000000 -p 2000 -pip 160"
 # ============================================================
 
 # 全局保存客户端 PID

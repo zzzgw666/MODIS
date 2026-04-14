@@ -372,6 +372,36 @@ int processInputBuffer(struct conn* c) {
         return 0;
     }
 
+#ifndef ENABLE_SERVER_RAW_ECHO
+#define ENABLE_SERVER_RAW_ECHO 0
+#endif
+
+#if ENABLE_SERVER_RAW_ECHO
+    /* ✅ 纯回显模式：不做任何协议解析/业务处理，把接收缓冲原封不动回写到 wbuffer */
+    clean_conn_list_send(c);
+
+    int n = ReusableRecvBuffer->used_length;
+    char* buf = (char*)kvs_malloc((size_t)n);
+    if (buf && n > 0) {
+        memcpy(buf, ReusableRecvBuffer->buffer, (size_t)n);
+        c->wbuffer = buf;
+        c->wlength = n;
+        c->send_length = 0;
+    } else {
+        if (buf)
+            kvs_free(buf);
+        c->wbuffer = NULL;
+        c->wlength = 0;
+        c->send_length = 0;
+    }
+
+    /* 本次已全量消费 */
+    ReusableRecvBuffer->used_length = 0;
+    responses_collection_clear(&responses);
+    tokens_clear(tokens, 10);
+    return 0;
+#endif
+
     char* iter = ReusableRecvBuffer->buffer;
     /* ✅ 与 Judgment_complete 一致：cmd_tail 为缓冲区最后一个有效字节（含） */
     char* usedEnd = ReusableRecvBuffer->buffer + ReusableRecvBuffer->used_length - 1;
