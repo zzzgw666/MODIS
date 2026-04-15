@@ -182,36 +182,6 @@ static int kvs_snapshot_save_fork_async(void) {
 #endif
 }
 
-// static int kvs_snapshot_save_fork_async(void) {
-//     kvs_install_sigchld_reaper_once();
-
-//     /* 在 fork 前递增序号，保证每次 SAVE 的快照文件名按先后递增 */
-//     g_snapshot_seq++;
-
-//     pid_t pid = fork();
-//     if (pid < 0) {
-//         return -1;
-//     }
-//     if (pid == 0) {
-//         int ret = kvs_snapshot_save();
-//         if (ret != 0) {
-//             _exit(1);
-//         }
-
-//         char snapshot_path[512];
-//         {
-//             int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
-//             if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
-//                 _exit(1);
-//             }
-//         }
-
-//         ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
-//         _exit((ret == 0) ? 0 : 1);
-//     }
-//     return 0;
-// }
-
 /*
  * 主从同步专用 fork：子进程先全量落盘，再通过 RDMA 把快照文件发给从机。
  * 与 kvs_snapshot_save_fork_async 分开，业务 SAVE 指令不走这里。

@@ -63,6 +63,7 @@ typedef struct recv_buffer_s {
     int actual_length;
     int used_length;
     char* buffer;
+    char* next_parsing_pos;
 } recv_buffer_t;
 
 int init_recv_buffer(void);

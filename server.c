@@ -246,121 +246,17 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
     msg->actual_length = new_capacity; // 更新实际分配的容量
 }
 
-/**
- 获取一条命令里面元素个数（就是获取*号后面的数字的大小）
- @param cmd_head: 当前要解析的命令的首地址
- 返回：
- -1代表消息不全
- -2代表格式错误
- */
-int get_substring_number(char** start_iter_p, char* cmd_tail) {
-    //读取数字
-
-    char* current_iter = *start_iter_p;
-
-    //判断长度是否够判断第一个字符
-    if (current_iter > cmd_tail) {
-        return -1;
-    }
-
-    //判断第一个不是数字直接不合法（必须有数字）
-    if (!((*current_iter) >= '0' && (*current_iter) <= '9')) {
-        return -2;
-    }
-
-    int cmd_count = 0;
-    //最后两个字符留下判断"\r\n"
-    while (current_iter < cmd_tail - 1) {
-
-        if ((*current_iter) >= '0' && (*current_iter) <= '9') {
-            cmd_count = cmd_count * 10 + ((*current_iter) - '0');
-
-            if (cmd_count >= MAX_MESSAGE_SIZE) {
-                printf("cmd_count >= MAX_MESSAGE_SIZE\n");
-                return -2;
-            }
-        } else {
-            break;
-        }
-        current_iter++;
-    }
-    if ((*current_iter) >= '0' && (*current_iter) <= '9') {
-        //说明信息还不够
-        return -1;
-    } else if (current_iter + 1 <= cmd_tail && *current_iter == '\r' && *(current_iter + 1) == '\n') {
-        // ✅ 修复：访问 current_iter+1 前先检查边界
-        *start_iter_p = current_iter + 2;
-        //提取数据成功并且掉过"\r\n",返回提取数值大小
-        return cmd_count;
-    } else {
-        //检测出非法字符
-        return -2;
-    }
-}
-
-/*
-返回0表示消息不全暂时无法提取，返回-1代表有错误
-*/
-int Judgment_complete(char** cmd_head_p, char* cmd_tail) {
-
-    if (cmd_tail - *cmd_head_p <= 4)
-        return 0;
-
-    char* cmd_current = *cmd_head_p;
-
-    if (*cmd_current != '*')
-        return -1;
-
-    cmd_current++;
-
-    int cmd_count = get_substring_number(&cmd_current, cmd_tail);
-
-    if (cmd_count == -1)
-        return 0;
-    if (cmd_count == -2)
-        return -1;
-
-    if (cmd_count > 3) {
-        //命令数组不能太多
-        return -1;
-    }
-
-    for (int i = 0; i < cmd_count; i++) {
-        //判断是否够判断第一个字符$
-        if (cmd_current > cmd_tail)
-            return 0;
-        if (*cmd_current != '$') {
-            return -1;
-        }
-        cmd_current++;
-        int len = get_substring_number(&cmd_current, cmd_tail);
-        if (len == -1)
-            return 0;
-        if (len == -2)
-            return -1;
-        //直接跳过字符内容
-        cmd_current += len;
-        if (cmd_current > cmd_tail - 1)
-            return 0;
-        else if (!(*cmd_current == '\r' && *(cmd_current + 1) == '\n')) {
-            return -1;
-        }
-        cmd_current += 2;
-    }
-
-    //返回这个完整版命令的长度（相对起始地址*cmd_head_p）
-    return (cmd_current - *cmd_head_p);
-}
 
 static void echo_response(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
     * presponse = kvs_malloc(sizeof(msg_buffer_t));
 
 }
 
+
 /* 🟢 协议解析 + 调 kvs 业务（kvs_filter_protocol）；主从静默在下方网络层判断 */
 int processInputBuffer(struct conn* c) {
-
     msg_buffer_t* tokens[10];
+
     for (int i = 0; i < 10; i++) {
         tokens[i] = NULL;
     }
@@ -403,50 +299,104 @@ int processInputBuffer(struct conn* c) {
 #endif
 
     char* iter = ReusableRecvBuffer->buffer;
-    /* ✅ 与 Judgment_complete 一致：cmd_tail 为缓冲区最后一个有效字节（含） */
-    char* usedEnd = ReusableRecvBuffer->buffer + ReusableRecvBuffer->used_length - 1;
+    
+    int iter_length = 1;
 
-    //批量拆解并执行每一条命令
-    /* ✅ 原 while(iter < usedEnd) 在 used_length==1 时漏掉唯一字节；改为 <= */
-    while (iter <= usedEnd) {
 
-        int ret = Judgment_complete(&iter, usedEnd);
+// i = 迭代器指针/下标
+// l = 当前长度
+// max = 最大长度上限
+// count = 本次要迭代的次数（新增）
+#define ITER_CHECK(i, l, max, count)         \
+    do {                                     \
+        l += (count);                        \
+        if (l > max) {                       \
+            goto parsing_complete;           \
+        }                                    \
+        i += (count);                        \
+    } while(0)
 
-        if (ret <= 0) {
-            KVS_LOGD("Server", "Judgment not complete!!!!\n");
-            break;
+    ReusableRecvBuffer->next_parsing_pos = ReusableRecvBuffer->buffer;
+
+
+    while (iter_length <= ReusableRecvBuffer->used_length) {
+
+        if (*iter != '*') {
+            //✅格式错误处理
+            goto parsing_error;
         }
 
         int cmd_count = 0;
-        /* ✅ 此时 *iter 为 '*'，与下面解析一致 */
         while (1) {
-            iter++;
+
+            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+            
             if (*iter >= '0' && *iter <= '9') {
                 cmd_count = cmd_count * 10 + (*iter - '0');
             } else if (*iter == '\r') {
-                iter++;
+                 ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
                 break;
+            }else{
+                //✅格式错误处理
+                 goto parsing_error;
             }
         }
-        /* ✅ *3\r\n 结束后 iter 指向 '\n'，必须先跳过才能到下一个 '$' */
-        if (iter <= usedEnd && *iter == '\n')
-            iter++;
+
+        if (cmd_count <= 0 || cmd_count > 10) {
+            /* 超过 tokens[] 上限或非法参数数量：直接判协议错误 */
+            goto parsing_error;
+        }
+
+        if (*iter != '\n') {
+            //✅格式错误处理
+             goto parsing_error;
+        }
 
         for (int i = 0; i < cmd_count; i++) {
+            /* ✅ *3\r\n 结束后 iter 指向 '\n'，必须先跳过才能到下一个 '$' */
+            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+
+            if (*iter != '$') {
+                //✅格式错误处理
+                goto parsing_error;
+            }
+
             int str_len = 0;
 
             while (1) {
-                iter++;
+                ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+
                 if (*iter >= '0' && *iter <= '9') {
                     str_len = str_len * 10 + (*iter - '0');
                 } else if (*iter == '\r') {
-                    iter++;
+                    ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
                     break;
+                }else{
+                    //✅格式错误处理
+                    goto parsing_error;
                 }
             }
-            /* ✅ $len\r\n 之后 iter 指向 '\n'，再前进一字节才是 bulk string 正文起点 */
-            if (iter <= usedEnd && *iter == '\n')
-                iter++;
+
+            /* 防 OOM/恶意长度（RESP bulk length 不允许超过上限） */
+            if (str_len < 0 || str_len > g_kvs_config.max_msg_buffer_length) {
+                goto parsing_error;
+            }
+
+            if (*iter != '\n') {
+                //✅格式错误处理
+                 goto parsing_error;
+            }
+
+            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+
+            /*
+             * 关键修复：半包时必须先判断 payload + "\r\n" 是否都在缓冲区里，
+             * 否则 memcpy 会越界读（之前是 memcpy 后才 ITER_CHECK(str_len)）。
+             */
+            int avail = ReusableRecvBuffer->used_length - iter_length + 1;
+            if (avail < str_len + 2) {
+                goto parsing_complete;
+            }
 
             tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
 
@@ -459,18 +409,25 @@ int processInputBuffer(struct conn* c) {
 
             tokens[i]->msgs[str_len] = '\0';
 
-            iter += str_len;
-            iter += 2;
+            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, str_len);
+            //此时在\r上
+
+            if (*iter != '\r') {
+                //✅格式错误处理
+                 goto parsing_error;
+            }
+
+            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+
+            if (*iter != '\n') {
+                //✅格式错误处理
+                 goto parsing_error;
+            }
         }
 
         msg_buffer_t* single_response = NULL;
 
-#define ECHO_TEST 0
-#if ECHO_TEST
-        kvs_build_response(&single_response, "OK", 2);
-#else
         kvs_filter_protocol(tokens, cmd_count, &single_response);
-#endif
 
         tokens_clear(tokens, cmd_count);
 
@@ -485,27 +442,43 @@ int processInputBuffer(struct conn* c) {
         if (single_response && !Silent) {
             responses_collection_append(&responses, single_response);
         }
+
+        //更新下一个最新需要解析命令的开始的位置
+        ReusableRecvBuffer->next_parsing_pos = iter + 1;
+
+        ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
     }
 
+parsing_complete:
+    // 标签：随便起名，后面加冒号
     /* ✅ 已消费 [buffer, iter)，尾部半包挪到缓冲区首，避免下次重复解析/无限增长 */
-    {
-        int consumed = (int)(iter - ReusableRecvBuffer->buffer);
-        int remaining = ReusableRecvBuffer->used_length - consumed;
-        if (remaining < 0)
-            remaining = 0;
-        if (remaining > 0 && consumed > 0 && iter > ReusableRecvBuffer->buffer)
-            memmove(ReusableRecvBuffer->buffer, iter, (size_t)remaining);
-        ReusableRecvBuffer->used_length = remaining;
-    }
+    int consumed = (int)(ReusableRecvBuffer->next_parsing_pos - ReusableRecvBuffer->buffer);
+    int remaining = ReusableRecvBuffer->used_length - consumed;
+    if (remaining < 0)
+        remaining = 0;
+    if (remaining > 0 && consumed > 0 && iter > ReusableRecvBuffer->buffer)
+        memmove(ReusableRecvBuffer->buffer, ReusableRecvBuffer->next_parsing_pos, (size_t)remaining);
+    ReusableRecvBuffer->used_length = remaining;
+
+    // if(remaining){
+    //     KVS_LOGD("server.c processInputBuffer", "remaining: %d, %.*s\n", remaining, remaining, ReusableRecvBuffer->buffer);
+    // }
 
     if (responses.total_length > 0) {
         responses_collection_pack(&responses, c);
     } else {
         responses_collection_clear(&responses);
     }
-
     tokens_clear(tokens, 10);
     return 0;
+
+parsing_error:
+
+    ReusableRecvBuffer->used_length = 0;
+    ReusableRecvBuffer->next_parsing_pos = ReusableRecvBuffer->buffer;
+    responses_collection_clear(&responses);
+    tokens_clear(tokens, 10);
+    return -1;
 }
 
 /* 🟢 收包写入公共 ReusableRecvBuffer（reactor / NtyCo 共用）
@@ -517,6 +490,11 @@ int recv_all(struct conn* c) {
         return -1;
 
     int recv_len = 0;
+
+
+    // if(ReusableRecvBuffer->used_length){
+    //     KVS_LOGD("recv_all", "used_length: %d , ReusableRecvBuffer->buffer: %.*s\n", ReusableRecvBuffer->used_length, ReusableRecvBuffer->used_length, ReusableRecvBuffer->buffer);
+    // }
     for (;;) {
         if (!has_pending_data(c->fd))
             break;

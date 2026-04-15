@@ -120,18 +120,27 @@ void epoll_clean_conn(int fd) {
 int recv_cb(int fd) {
     struct conn* c = &conn_list[fd];
 
+    // if(ReusableRecvBuffer->used_length){
+    //     printf("%.*s",ReusableRecvBuffer->used_length,ReusableRecvBuffer->buffer);
+    // }
     int recv_len = recv_all(c);
-    
+
     if (recv_len <= 0) {
         clean_conn_list(c);
         epoll_clean_conn(fd);
         return recv_len;
     }
 
-    processInputBuffer(c);
+    /* 协议解析失败：按约定上层直接清理并断开连接 */
+    if (processInputBuffer(c) < 0) {
+        clean_conn_list(c);
+        epoll_clean_conn(fd);
+        return -1;
+    }
 
     if (c->wbuffer != NULL && c->wlength > 0 && c->send_length < c->wlength) {
-        set_event(fd, EPOLLIN | EPOLLOUT, 0);
+        // set_event(fd, EPOLLIN | EPOLLOUT, 0);
+        set_event(fd, EPOLLOUT, 0);
     } else {
         set_event(fd, EPOLLIN, 0);
     }
@@ -148,11 +157,7 @@ int send_cb(int fd) {
         return n;
     }
 
-    if (c->wbuffer != NULL && c->wlength > 0 && c->send_length < c->wlength) {
-        set_event(fd, EPOLLIN | EPOLLOUT, 0);
-    } else {
-        set_event(fd, EPOLLIN, 0);
-    }
+    set_event(fd, EPOLLIN, 0);
     return n;
 }
 

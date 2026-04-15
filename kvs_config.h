@@ -77,6 +77,8 @@ typedef struct kvs_config {
     char replica_announce_ip[64];
     
     int recv_chunk;
+        /* server_raw_echo：仅用于 server.c 的“纯回显模式”（绕过协议解析/业务处理）。 */
+    int server_raw_echo;
 } kvs_config_t;
 
 extern kvs_config_t g_kvs_config;

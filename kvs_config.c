@@ -134,6 +134,7 @@ static void kvs_config_set_defaults(void) {
     g_kvs_config.master_port = 2000;
     copy_str(g_kvs_config.replica_announce_ip, sizeof(g_kvs_config.replica_announce_ip), "127.0.0.1");
     g_kvs_config.recv_chunk = 1024;
+    g_kvs_config.server_raw_echo = 0;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -266,6 +267,12 @@ static int recv_chunk(int argc, char **argv) {
     return 0;
 }
 
+static int h_server_raw_echo(int argc, char **argv) {
+    if (argc < 2)
+        return -1;
+    return parse_yesno(argv[1], &g_kvs_config.server_raw_echo);
+}
+
 static const struct {
     const char *name;
     kvs_cfg_handler_fn fn;
@@ -285,6 +292,7 @@ static const struct {
     {"replicaof", h_replicaof},
     {"replica-announce-ip", h_replica_announce_ip},
     {"recv-chunk", recv_chunk},
+    {"server-raw-echo", h_server_raw_echo},
 };
 
 static int dispatch_cfg_line(int argc, char **argv) {
@@ -402,6 +410,7 @@ void kvs_config_dump(FILE *fp) {
     kvs_log(KVS_LOG_NOTICE, "  master_port               = %d\n", g_kvs_config.master_port);
     kvs_log(KVS_LOG_NOTICE, "  replica_announce_ip       = %s\n", g_kvs_config.replica_announce_ip);
     kvs_log(KVS_LOG_NOTICE, "  recv_chunk                = %d\n", g_kvs_config.recv_chunk);
+    kvs_log(KVS_LOG_NOTICE, "  server_raw_echo           = %d\n", g_kvs_config.server_raw_echo);
 }
 
 void kvs_log(kvs_loglevel_t level, const char *fmt, ...) {

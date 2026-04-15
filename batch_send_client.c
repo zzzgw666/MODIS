@@ -12,7 +12,7 @@
 
 #define SERVER_IP       "127.0.0.1"
 #define SERVER_PORT     2000
-#define MAXLENGTH       1000000
+#define MAXLENGTH       10000000
 
 /* ====== 可选：dump 客户端发送的原始字节流（用于和 server dump 对比） ====== */
 #define CLIENT_DUMP_DIR   "./"
@@ -384,6 +384,7 @@ int main(int argc, char **argv) {
 
             if (cmds_in_batch > 0 &&
                 (cmds_in_batch >= pack_max || offset + cmd_len > MAXLENGTH)) {
+                // printf("pack_max: %d, cmds_in_batch: %d, offset + cmd_len: %d\n", pack_max, cmds_in_batch, offset + cmd_len);
                 batch_count++;
                 int ret = flush_batch(sockfd, big_buf, offset, cmds_in_batch, verbose, echo_mode);
                 if (ret < 0) {

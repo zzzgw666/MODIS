@@ -82,7 +82,15 @@ void server_reader(void* arg) {
         KVS_LOGD("NtyCo", "fd=%d ntyco_recv_into_buffer ret=%d (-2=EAGAIN yield)", fd, ret);
 
         if (ret > 0) {
-            processInputBuffer(c);
+
+            /* 协议解析失败：按约定清理并断开连接 */
+            if (processInputBuffer(c) < 0) {
+                KVS_LOGD("NtyCo", "fd=%d protocol error, closing", fd);
+                clean_conn_list(c);
+                close(fd);
+                break;
+            }
+            
             KVS_LOGD("NtyCo", "fd=%d processInputBuffer wlength=%d send_length=%d", fd, c->wlength, c->send_length);
             if (c->wbuffer != NULL && c->wlength > 0) {
                 ret = send_all(c);
