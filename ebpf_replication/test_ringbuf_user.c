@@ -119,7 +119,7 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
         return 0;
     }
     
-    printf("%*s", (int)e->ret, e->data);
+    // printf("%*s", (int)e->ret, e->data);
 
 #if ENABLE_SYNC_FORWARD
     /* 先打印，再尝试连接/发送，保证 stdout 输出顺序不被网络逻辑打乱 */

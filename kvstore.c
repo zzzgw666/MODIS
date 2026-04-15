@@ -220,8 +220,8 @@ static int kvs_replication_sync_fork(void) {
             _exit(1);
         }
 
-        /* Step 3：发送成功后再把本次版本快照提升为正式快照文件 */
-        ret = rename(snapshot_path, g_kvs_config.log_file_full_persistence);
+        /* Step 3：发送成功后删除本次快照文件（不做全量持久化文件提升） */
+        ret = remove(snapshot_path);
         _exit((ret == 0) ? 0 : 1);
     }
 
@@ -1453,6 +1453,9 @@ static int kvs_slave_initial_sync(void) {
     char rdma_port[16];
     snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
     kvs_rdma_sync_recv(rdma_port, g_kvs_config.log_file_full_persistence);
+
+    load_kv_data();
+    remove(g_kvs_config.log_file_full_persistence);
 
     return 0;
 }
