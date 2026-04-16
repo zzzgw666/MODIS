@@ -1,10 +1,10 @@
 // #include "server.h"
 #include "kvs_log.h"
-#include "kvstore.h"
 #include "kvs_rdma_sync.h"
+#include "kvstore.h"
 #include <assert.h>
-#include <sys/time.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 #if ENABLE_MMAP_REPLAY
 /* mmap 版本的增量日志重放需要的头文件，仅在启用宏时参与编译 */
@@ -78,7 +78,6 @@ void kvs_free(void* ptr) {
     mp_free_large(&g_kvs_pool, ptr);
 }
 
-
 void destory_msg_buffer(msg_buffer_t* m) {
     if (!m)
         return;
@@ -91,13 +90,10 @@ void destory_msg_buffer(msg_buffer_t* m) {
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
 
-
-
-
-
-
-
+#include <pthread.h>
+#include <sched.h>
 #include <signal.h>
+#include <stdatomic.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -107,13 +103,15 @@ static void kvs_sigchld_reap_handler(int signo) {
     for (;;) {
         int status = 0;
         pid_t pid = waitpid(-1, &status, WNOHANG);
-        if (pid <= 0) break;
+        if (pid <= 0)
+            break;
     }
 }
 
 static void kvs_install_sigchld_reaper_once(void) {
     static int installed = 0;
-    if (installed) return;
+    if (installed)
+        return;
     installed = 1;
 
     struct sigaction sa;
@@ -206,13 +204,12 @@ static int kvs_replication_sync_fork(void) {
         /* 计算本次快照文件路径（与 kvs_snapshot_save 内部命名一致） */
         char snapshot_path[512];
         {
-            int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
-                             g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+            int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
             if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
                 _exit(1);
             }
         }
-        
+
         char rdma_port[16];
         snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
         ret = kvs_rdma_sync_send(g_kvs_config.replica_announce_ip, rdma_port, snapshot_path);
@@ -289,9 +286,7 @@ msg_buffer_t* kvs_sub_cmd_copy(char* string, int length) {
 //                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5},
- {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, 
- {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
+msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
 
 enum {
 
@@ -460,11 +455,13 @@ msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t** tokens, int count) {
     return out;
 }
 
+static void aof_async_submit(msg_buffer_t* m);
+
 void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
 
     int need_persist = 0;
     msg_buffer_t* cmd_resp = NULL;
-    
+
     if (g_kvs_config.appendonly) {
         if (!kvs_strcmp(tokens[0], &command_table[0]) || !kvs_strcmp(tokens[0], &command_table[2]) || !kvs_strcmp(tokens[0], &command_table[3])) {
             cmd_resp = kvs_build_resp_cmd(tokens, count);
@@ -481,8 +478,10 @@ void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
         need_persist = 0;
 
     //如果执行成功且是SET，MOD,DEL这种就直接执行增量持久化
-    if (need_persist && cmd_resp != NULL && g_kvs_config.appendonly)
-        flush_buffer_to_file(cmd_resp);
+    if (need_persist && cmd_resp != NULL && g_kvs_config.appendonly) {
+        aof_async_submit(cmd_resp);
+        cmd_resp = NULL;
+    }
 
     if (cmd_resp != NULL)
         destory_msg_buffer(cmd_resp);
@@ -498,10 +497,10 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
     if (content_len == 2 && content[0] == 'O' && content[1] == 'K') {
         static const char ok_line[] = "+OK\r\n";
         const int ok_len = (int)(sizeof(ok_line) - 1);
-        msg_buffer_t *out = (msg_buffer_t *)kvs_malloc(sizeof(msg_buffer_t));
+        msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
         if (out == NULL)
             return -1;
-        out->msgs = (char *)kvs_malloc((size_t)ok_len + 1);
+        out->msgs = (char*)kvs_malloc((size_t)ok_len + 1);
         if (out->msgs == NULL) {
             kvs_free(out);
             return -1;
@@ -864,6 +863,90 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
 }
 /********************************************************************************************************* */
 
+/* 增量 AOF：SPSC 无锁环队 + 单写线程长驻 fopen ab，热路径只入队 */
+#define AOF_Q_CAP 8192u
+static msg_buffer_t* g_aof_q[AOF_Q_CAP];
+static _Atomic size_t g_aof_q_head;
+static _Atomic size_t g_aof_q_tail;
+static _Atomic int g_aof_writer_stop;
+static pthread_t g_aof_writer_td;
+static int g_aof_writer_join_needed;
+
+static void aof_q_enqueue(msg_buffer_t* m) {
+    const size_t mask = AOF_Q_CAP - 1u;
+    for (;;) {
+        size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_relaxed);
+        size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_acquire);
+        if (t - h >= AOF_Q_CAP) {
+            sched_yield();
+            continue;
+        }
+        g_aof_q[t & mask] = m;
+        atomic_store_explicit(&g_aof_q_tail, t + 1u, memory_order_release);
+        return;
+    }
+}
+
+static void* aof_writer_thread(void* arg) {
+    (void)arg;
+    FILE* fp = fopen(g_kvs_config.log_file, "ab");
+    if (fp == NULL) {
+        KVS_LOGW_ERRNO("AOF", "异步写盘线程打开日志失败");
+        return NULL;
+    }
+    const size_t mask = AOF_Q_CAP - 1u;
+    for (;;) {
+        size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
+        size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_acquire);
+        if (h == t) {
+            if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire)) {
+                break;
+            }
+            sched_yield();
+            continue;
+        }
+        msg_buffer_t* m = g_aof_q[h & mask];
+        atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
+        if (m != NULL && m->msgs != NULL && m->mLength > 0)
+            fwrite(m->msgs, 1, (size_t)m->mLength, fp);
+        destory_msg_buffer(m);
+    }
+    fclose(fp);
+    return NULL;
+}
+
+static void aof_writer_start(void) {
+    if (!g_kvs_config.appendonly || g_aof_writer_join_needed)
+        return;
+    atomic_store(&g_aof_q_head, 0);
+    atomic_store(&g_aof_q_tail, 0);
+    atomic_store(&g_aof_writer_stop, 0);
+    if (pthread_create(&g_aof_writer_td, NULL, aof_writer_thread, NULL) != 0) {
+        KVS_LOGW_ERRNO("AOF", "异步写盘线程创建失败，将退回同步 fwrite");
+        return;
+    }
+    g_aof_writer_join_needed = 1;
+}
+
+static void aof_writer_stop_join(void) {
+    if (!g_aof_writer_join_needed)
+        return;
+    atomic_store(&g_aof_writer_stop, 1);
+    pthread_join(g_aof_writer_td, NULL);
+    g_aof_writer_join_needed = 0;
+}
+
+/* 接管 msg 所有权：成功入队后由写线程 destory；否则在此同步写并释放 */
+static void aof_async_submit(msg_buffer_t* m) {
+    if (m == NULL)
+        return;
+    if (!g_aof_writer_join_needed) {
+        flush_buffer_to_file(m);
+        destory_msg_buffer(m);
+        return;
+    }
+    aof_q_enqueue(m);
+}
 
 void flush_buffer_to_file(msg_buffer_t* msg) {
     if (msg == NULL || msg->msgs == NULL || msg->mLength <= 0) {
@@ -885,7 +968,6 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
     fclose(file);
 #endif
 }
-
 
 #if KVS_FULL_PERSISTENCE
 
@@ -911,7 +993,7 @@ int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* 
     if (cap < need) {
         return -1;
     }
-    char* p   = buf;
+    char* p = buf;
     size_t rem = cap;
     int n1 = snprintf(p, rem, "%d\n", klen);
     if (n1 < 0 || (size_t)n1 >= rem) {
@@ -988,8 +1070,7 @@ int kvs_snapshot_save() {
     /* 每次 SAVE 写不同文件：full_persistence.txt.<seq>，避免并发写同一文件导致内容交错 */
     char snapshot_path[512];
     {
-        int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu",
-                         g_kvs_config.log_file_full_persistence, g_snapshot_seq);
+        int n = snprintf(snapshot_path, sizeof(snapshot_path), "%s.%lu", g_kvs_config.log_file_full_persistence, g_snapshot_seq);
         if (n < 0 || (size_t)n >= sizeof(snapshot_path)) {
             return -1;
         }
@@ -1014,18 +1095,18 @@ int kvs_snapshot_save() {
 
     int wr = 0;
     switch (g_kvs_config.data_structure) {
-    case KVS_DS_RBTREE:
-        wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
-        break;
-    case KVS_DS_ARRAY:
-        wr = kvs_array_write_snapshot_to_file(&global_array, file);
-        break;
-    case KVS_DS_HASH:
-        wr = kvs_hash_write_snapshot_to_file(&global_hash, file);
-        break;
-    default:
-        wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
-        break;
+        case KVS_DS_RBTREE:
+            wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
+            break;
+        case KVS_DS_ARRAY:
+            wr = kvs_array_write_snapshot_to_file(&global_array, file);
+            break;
+        case KVS_DS_HASH:
+            wr = kvs_hash_write_snapshot_to_file(&global_hash, file);
+            break;
+        default:
+            wr = kvs_rbtree_write_snapshot_to_file(&global_rbtree, file);
+            break;
     }
 
     fclose(file);
@@ -1043,9 +1124,8 @@ int kvs_snapshot_save() {
 
 #endif /* KVS_FULL_PERSISTENCE */
 
-
 int load_and_replay_commands() {
-   
+
     KVS_LOGI("Loader", "开始加载增量持久化日志文件：'%s'", g_kvs_config.log_file);
     int fd = open(g_kvs_config.log_file, O_RDONLY);
     if (fd < 0) {
@@ -1169,7 +1249,6 @@ int load_and_replay_commands() {
     return 0;
 }
 
-
 int init_kvengine(void) {
     // 创建日志文件（如果不存在）
 #if !ENABLE_IO_URING_AOF
@@ -1181,6 +1260,12 @@ int init_kvengine(void) {
         fclose(log_file);
         KVS_LOGN("Init", "增量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file);
     }
+
+
+    if (g_kvs_config.appendonly)
+        aof_writer_start();
+
+
 #else
     /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
     if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
@@ -1384,6 +1469,9 @@ void load_kv_data() {
 }
 
 void dest_kvengine(void) {
+#if !ENABLE_IO_URING_AOF
+    aof_writer_stop_join();
+#endif
 
 #if ENABLE_ARRAY
     kvs_array_destory(&global_array);
@@ -1421,8 +1509,7 @@ static int kvs_slave_initial_sync(void) {
     master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
 
     while (connect(sync_fd, (struct sockaddr*)&master_addr, sizeof(master_addr)) < 0) {
-        KVS_LOGN("Slave", "无法连接主机 %s:%d，200ms 后重试...",
-                 g_kvs_config.master_host, g_kvs_config.master_port);
+        KVS_LOGN("Slave", "无法连接主机 %s:%d，200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
         close(sync_fd);
         usleep(20 * 1000);
         sync_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1485,8 +1572,8 @@ int main(int argc, char* argv[]) {
 
     if (g_kvs_config.appendonly)
         load_and_replay_commands();
-
-    load_kv_data();
+    else
+        load_kv_data();
 
     /* 网络模型以配置文件 network-mode 为准（替代 NETWORK_SELECT 宏） */
     switch (g_kvs_config.network_mode) {
