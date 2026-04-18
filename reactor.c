@@ -75,6 +75,9 @@ int event_register(int fd, int event) {
     set_event(fd, event, 1);
 }
 
+extern int g_replica_slave_fd;
+
+
 // listenfd(sockfd) --> EPOLLIN --> accept_cb
 int accept_cb(int fd) {
 
@@ -93,6 +96,17 @@ int accept_cb(int fd) {
     unsigned short client_port = ntohs(clientaddr.sin_port);
     // printf("[Reactor] 收到新连接: %s:%d (分配 FD: %d)\n", ip_str, client_port, clientfd);
 
+    /********************************************************************************************************** */
+    /* rep-sync tcp：主机记录从机长连接 fd，供 server 批量转发已解析命令 */
+    if (g_kvs_config.rep_sync == KVS_REP_SYNC_TCP && g_kvs_config.replica_is_master) {
+        if (ip_str && strcmp(ip_str, "192.168.150.148") == 0) {
+            g_replica_slave_fd = clientfd;
+            KVS_LOGN("Master", "检测到从机连接 %s:%d，记录 fd=%d 作为同步通道", ip_str, client_port, g_replica_slave_fd);
+        }
+    }
+    /********************************************************************************************************** */
+
+    
     event_register(clientfd, EPOLLIN); // | EPOLLET
 
     conn_list[clientfd].fd = clientfd;
@@ -215,6 +229,51 @@ int reactor_start(unsigned short port) {
 
         set_event(sockfd, EPOLLIN, 1);
     }
+
+
+
+
+
+/*******************************************************从机建立实时通讯的连接***************************************************************** */
+    /* 从机角色：在进入主循环前，主动 connect 主机并把 fd 加入 epoll，
+     * 用于接收主机批量转发过来的已解析命令（增量同步）。
+     */
+    /* rep-sync tcp：从机在进入主循环前 connect 主机，把增量通道 fd 加入 epoll */
+    if (g_kvs_config.rep_sync == KVS_REP_SYNC_TCP && !g_kvs_config.replica_is_master) {
+        int slavefd = socket(AF_INET, SOCK_STREAM, 0);
+        if (slavefd < 0) {
+            KVS_LOGW_ERRNO("Slave", "socket for incremental sync");
+            return -1;
+        }
+
+        struct sockaddr_in master_addr;
+        memset(&master_addr, 0, sizeof(master_addr));
+        master_addr.sin_family = AF_INET;
+        master_addr.sin_port = htons((unsigned short)g_kvs_config.master_port);
+        master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
+
+        while (connect(slavefd, (struct sockaddr*)&master_addr, sizeof(master_addr)) < 0) {
+            KVS_LOGN("Slave", "无法连接主机 %s:%d（增量通道），200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
+            close(slavefd);
+            usleep(20 * 1000);
+            slavefd = socket(AF_INET, SOCK_STREAM, 0);
+            if (slavefd < 0) {
+                KVS_LOGW_ERRNO("Slave", "socket for incremental sync");
+                return -1;
+            }
+        }
+
+        conn_list[slavefd].fd = slavefd;
+        conn_list[slavefd].r_action.recv_callback = recv_cb;
+        set_event(slavefd, EPOLLIN, 1);
+        KVS_LOGN("Slave", "增量同步通道已建立并加入 epoll，fd=%d", slavefd);
+    }
+/*******************************************************从机建立实时通讯的连接***************************************************************** */
+
+
+
+
+
 
     gettimeofday(&begin, NULL);
 

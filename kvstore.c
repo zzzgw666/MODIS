@@ -1509,7 +1509,7 @@ static int kvs_slave_initial_sync(void) {
     master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
 
     while (connect(sync_fd, (struct sockaddr*)&master_addr, sizeof(master_addr)) < 0) {
-        KVS_LOGN("Slave", "无法连接主机 %s:%d，200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
+        KVS_LOGD("Slave", "无法连接主机 %s:%d，200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
         close(sync_fd);
         usleep(20 * 1000);
         sync_fd = socket(AF_INET, SOCK_STREAM, 0);
@@ -1519,7 +1519,7 @@ static int kvs_slave_initial_sync(void) {
         }
     }
 
-    KVS_LOGN("Slave", "已连接主机，发送 SYNC 命令...");
+    KVS_LOGD("Slave", "已连接主机，发送 SYNC 命令...");
 
     const char* sync_cmd = "*1\r\n$4\r\nSYNC\r\n";
     if (send(sync_fd, sync_cmd, strlen(sync_cmd), 0) < 0) {
@@ -1531,11 +1531,11 @@ static int kvs_slave_initial_sync(void) {
     char resp_buf[256] = {0};
     ssize_t n = recv(sync_fd, resp_buf, sizeof(resp_buf) - 1, 0);
     if (n > 0) {
-        KVS_LOGN("Slave", "主机响应: %.*s", (int)n, resp_buf);
+        KVS_LOGD("Slave", "主机响应: %.*s", (int)n, resp_buf);
     }
 
     close(sync_fd);
-    KVS_LOGN("Slave", "SYNC 已触发，开始监听 RDMA 端口等待快照传输...");
+    KVS_LOGD("Slave", "SYNC 已触发，开始监听 RDMA 端口等待快照传输...");
 
     char rdma_port[16];
     snprintf(rdma_port, sizeof(rdma_port), "%d", g_kvs_config.port);
@@ -1572,8 +1572,7 @@ int main(int argc, char* argv[]) {
 
     if (g_kvs_config.appendonly)
         load_and_replay_commands();
-    else
-        load_kv_data();
+    load_kv_data();
 
     /* 网络模型以配置文件 network-mode 为准（替代 NETWORK_SELECT 宏） */
     switch (g_kvs_config.network_mode) {

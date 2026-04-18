@@ -1,5 +1,11 @@
 #include "server.h"
 
+/* 主机侧记录：与从机的 TCP 长连接 fd（由 accept_cb 识别从机 IP 后赋值） */
+int g_replica_slave_fd = -1;
+
+
+
+
 /* 🟢 全局读缓冲：仅 server.c 定义，reactor 通过 recv_all/processInputBuffer 使用 */
 recv_buffer_t* ReusableRecvBuffer;
 struct conn conn_list[CONNECTION_SIZE] = {0};
@@ -450,6 +456,43 @@ int processInputBuffer(struct conn* c) {
     }
 
 parsing_complete:
+
+    /*******************🟢 主机：若已与从机建立 TCP 长连接，则把本次已成功解析的整段数据批量转发给从机******************************** */
+
+    /* 🟢 主机：若已与从机建立 TCP 长连接，则把本次已成功解析的整段数据批量转发给从机
+     * 发送区间：[ReusableRecvBuffer->buffer, ReusableRecvBuffer->next_parsing_pos)
+     */
+    if (g_kvs_config.rep_sync == KVS_REP_SYNC_TCP && g_kvs_config.replica_is_master && g_replica_slave_fd > 0) {
+        char* send_start = ReusableRecvBuffer->buffer;
+        int raw_len = (int)(ReusableRecvBuffer->next_parsing_pos - ReusableRecvBuffer->buffer);
+        if (raw_len > 0) {
+            int sent = 0;
+            while (sent < raw_len) {
+                ssize_t n = send(g_replica_slave_fd, send_start + sent, (size_t)(raw_len - sent), 0);
+                if (n < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        /* 简化处理：遇到暂时不可写就先放弃本批次转发，避免阻塞主机 */
+                        break;
+                    }
+                    /* 出错则认为与从机的连接失效，清空 fd */
+                    KVS_LOGW_ERRNO("Master", "batch send to slave failed, close slave sync fd");
+                    close(g_replica_slave_fd);
+                    g_replica_slave_fd = -1;
+                    break;
+                }
+                if (n == 0) {
+                    break;
+                }
+                sent += (int)n;
+            }
+        }
+    }
+
+    /*******************🟢 主机：若已与从机建立 TCP 长连接，则把本次已成功解析的整段数据批量转发给从机******************************** */
+
     // 标签：随便起名，后面加冒号
     /* ✅ 已消费 [buffer, iter)，尾部半包挪到缓冲区首，避免下次重复解析/无限增长 */
     int consumed = (int)(ReusableRecvBuffer->next_parsing_pos - ReusableRecvBuffer->buffer);

@@ -35,6 +35,14 @@ typedef enum {
     KVS_DS_HASH = 3,   /* 哈希表 */
 } kvs_data_structure_t;
 
+/* rep-sync：主从增量同步路径（配置文件指令 rep-sync）。
+ * ebpf：沿用原有默认（eBPF/既有路径，不启用下面 TCP 直连转发块）。
+ * tcp：主机把已解析命令批量经 TCP 转给从机（reactor/server 中相关代码）。 */
+typedef enum {
+    KVS_REP_SYNC_EBPF = 0,
+    KVS_REP_SYNC_TCP = 1,
+} kvs_rep_sync_t;
+
 typedef struct kvs_config {
     /* bind：服务端 listen 绑定的本地 IPv4 地址；决定“从哪些网卡接收连接”。 */
     char bind[64];
@@ -75,7 +83,10 @@ typedef struct kvs_config {
     int master_port;
     /* replica_announce_ip：主机向从机推送快照时，从机侧对外 IP（历史上 SLAVE_IP，RDMA 等场景的目标地址）。 */
     char replica_announce_ip[64];
-    
+
+    /* rep_sync：主从增量同步方式，见 kvs_rep_sync_t；配置项 rep-sync ebpf|tcp */
+    kvs_rep_sync_t rep_sync;
+
     int recv_chunk;
         /* server_raw_echo：仅用于 server.c 的“纯回显模式”（绕过协议解析/业务处理）。 */
     int server_raw_echo;

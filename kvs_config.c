@@ -99,6 +99,18 @@ static int parse_data_structure(const char *s, kvs_data_structure_t *out) {
     return -1;
 }
 
+static int parse_rep_sync(const char *s, kvs_rep_sync_t *out) {
+    if (strcasecmp(s, "ebpf") == 0) {
+        *out = KVS_REP_SYNC_EBPF;
+        return 0;
+    }
+    if (strcasecmp(s, "tcp") == 0) {
+        *out = KVS_REP_SYNC_TCP;
+        return 0;
+    }
+    return -1;
+}
+
 static void copy_str(char *dst, size_t dstsz, const char *src) {
     strncpy(dst, src, dstsz - 1);
     dst[dstsz - 1] = '\0';
@@ -133,6 +145,7 @@ static void kvs_config_set_defaults(void) {
     copy_str(g_kvs_config.master_host, sizeof(g_kvs_config.master_host), "127.0.0.1");
     g_kvs_config.master_port = 2000;
     copy_str(g_kvs_config.replica_announce_ip, sizeof(g_kvs_config.replica_announce_ip), "127.0.0.1");
+    g_kvs_config.rep_sync = KVS_REP_SYNC_EBPF;
     g_kvs_config.recv_chunk = 1024;
     g_kvs_config.server_raw_echo = 0;
 }
@@ -256,6 +269,11 @@ static int h_replica_announce_ip(int argc, char **argv) {
     return 0;
 }
 
+static int h_rep_sync(int argc, char **argv) {
+    if (argc < 2)
+        return -1;
+    return parse_rep_sync(argv[1], &g_kvs_config.rep_sync);
+}
 
 static int recv_chunk(int argc, char **argv) {
     if (argc < 2)
@@ -291,6 +309,7 @@ static const struct {
     {"network-mode", h_network_mode},
     {"replicaof", h_replicaof},
     {"replica-announce-ip", h_replica_announce_ip},
+    {"rep-sync", h_rep_sync},
     {"recv-chunk", recv_chunk},
     {"server-raw-echo", h_server_raw_echo},
 };
@@ -384,6 +403,17 @@ static const char *str_ds(kvs_data_structure_t v) {
     }
 }
 
+static const char *str_rep_sync(kvs_rep_sync_t v) {
+    switch (v) {
+    case KVS_REP_SYNC_EBPF:
+        return "ebpf";
+    case KVS_REP_SYNC_TCP:
+        return "tcp";
+    default:
+        return "?";
+    }
+}
+
 
 
 
@@ -409,6 +439,8 @@ void kvs_config_dump(FILE *fp) {
     kvs_log(KVS_LOG_NOTICE, "  master_host               = %s\n", g_kvs_config.master_host);
     kvs_log(KVS_LOG_NOTICE, "  master_port               = %d\n", g_kvs_config.master_port);
     kvs_log(KVS_LOG_NOTICE, "  replica_announce_ip       = %s\n", g_kvs_config.replica_announce_ip);
+    kvs_log(KVS_LOG_NOTICE, "  rep_sync                  = %d (%s)\n", (int)g_kvs_config.rep_sync,
+            str_rep_sync(g_kvs_config.rep_sync));
     kvs_log(KVS_LOG_NOTICE, "  recv_chunk                = %d\n", g_kvs_config.recv_chunk);
     kvs_log(KVS_LOG_NOTICE, "  server_raw_echo           = %d\n", g_kvs_config.server_raw_echo);
 }
