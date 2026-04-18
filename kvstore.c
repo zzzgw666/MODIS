@@ -1509,9 +1509,9 @@ static int kvs_slave_initial_sync(void) {
     master_addr.sin_addr.s_addr = inet_addr(g_kvs_config.master_host);
 
     while (connect(sync_fd, (struct sockaddr*)&master_addr, sizeof(master_addr)) < 0) {
-        KVS_LOGD("Slave", "无法连接主机 %s:%d，200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
+        KVS_LOGW("Slave", "无法连接主机 %s:%d，200ms 后重试...", g_kvs_config.master_host, g_kvs_config.master_port);
         close(sync_fd);
-        usleep(20 * 1000);
+        usleep(200 * 1000);
         sync_fd = socket(AF_INET, SOCK_STREAM, 0);
         if (sync_fd < 0) {
             KVS_LOGW_ERRNO("Slave", "socket for SYNC");
