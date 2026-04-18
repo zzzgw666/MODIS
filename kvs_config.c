@@ -126,7 +126,8 @@ static void kvs_config_set_defaults(void) {
 
     g_kvs_config.loglevel = KVS_LOG_NOTICE;
 
-    g_kvs_config.appendonly = 1;
+    g_kvs_config.appendonly = 0;
+    g_kvs_config.aof_async_queue = 0;
 
     copy_str(g_kvs_config.log_file, sizeof(g_kvs_config.log_file), "server_commands.txt");
     copy_str(g_kvs_config.log_file_full_persistence, sizeof(g_kvs_config.log_file_full_persistence),
@@ -186,6 +187,14 @@ static int h_appendonly(int argc, char **argv) {
         return -1;
     return 0;
 }
+
+
+static int h_aof_async_queue(int argc, char **argv) {
+    if (argc < 2)
+        return -1;
+    return parse_yesno(argv[1], &g_kvs_config.aof_async_queue);
+}
+
 
 static int h_log_file(int argc, char **argv) {
     if (argc < 2)
@@ -299,6 +308,7 @@ static const struct {
     {"port", h_port},
     {"loglevel", h_loglevel},
     {"appendonly", h_appendonly},
+    {"aof-async-queue", h_aof_async_queue},
     {"log-file", h_log_file},
     {"full-persistence-file", h_full_persistence_file},
     {"mem-leak-check", h_mem_leak_check},
@@ -425,6 +435,7 @@ void kvs_config_dump(FILE *fp) {
     kvs_log(KVS_LOG_NOTICE, "  loglevel                  = %d (%s)\n", (int)g_kvs_config.loglevel,
             str_loglevel(g_kvs_config.loglevel));
     kvs_log(KVS_LOG_NOTICE, "  appendonly                = %d\n", g_kvs_config.appendonly);
+    kvs_log(KVS_LOG_NOTICE, "  aof_async_queue           = %d\n", g_kvs_config.aof_async_queue);
     kvs_log(KVS_LOG_NOTICE, "  log_file                  = %s\n", g_kvs_config.log_file);
     kvs_log(KVS_LOG_NOTICE, "  log_file_full_persistence= %s\n", g_kvs_config.log_file_full_persistence);
     kvs_log(KVS_LOG_NOTICE, "  mem_leak_check            = %d\n", g_kvs_config.mem_leak_check);

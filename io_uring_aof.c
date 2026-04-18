@@ -1,13 +1,14 @@
 /**
  * io_uring_aof.c
  *
- * 专门负责 AOF 日志的 io_uring 异步写盘逻辑。
- * 所有接口都通过 kvstore.h 中的声明暴露给外部，并由 ENABLE_IO_URING_AOF 宏控制是否启用。
+ * 增量 AOF 与全量快照各自使用独立的 io_uring ring，由不同宏分别控制：
+ *  - ENABLE_IO_URING_AOF：增量持久化（server_commands 日志）
+ *  - ENABLE_IO_URING_FULL_SNAPSHOT：全量快照写盘（kvs_fp_*，独立 ring）
  */
 
 #include "kvstore.h"
 
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT || ENABLE_IO_URING_AOF
 
 #include <liburing.h>
 #include <fcntl.h>
@@ -15,18 +16,9 @@
 #include <sys/stat.h>
 #include <errno.h>
 
-/* 单次提交的最大全局 SQE 数量，可以根据压力调整 */
-#define AOF_IO_URING_QUEUE_DEPTH 128
+#endif /* ENABLE_IO_URING_FULL_SNAPSHOT || ENABLE_IO_URING_AOF */
 
-typedef struct aof_write_req_s {
-    char*  buf;  /* 完整 RESP 命令的连续缓冲区 */
-    size_t len;  /* 总长度 */
-} aof_write_req_t;
-
-/* 全局 io_uring 环与 AOF 日志 fd，仅在 ENABLE_IO_URING_AOF 为 1 时存在 */
-static struct io_uring g_aof_ring;
-static int             g_aof_fd     = -1;
-static int             g_aof_inited = 0;
+#if ENABLE_IO_URING_FULL_SNAPSHOT
 
 /* ---------- 全量持久化快照专用（与 AOF 完全隔离：独立 ring、独立 fd、前缀 kvs_fp_） ---------- */
 #define KVS_FP_IO_URING_QUEUE_DEPTH 256
@@ -194,6 +186,23 @@ int kvs_fp_uring_end(void) {
     return 0;
 }
 
+#endif /* ENABLE_IO_URING_FULL_SNAPSHOT */
+
+#if ENABLE_IO_URING_AOF
+
+/* 单次提交的最大全局 SQE 数量，可以根据压力调整 */
+#define AOF_IO_URING_QUEUE_DEPTH 128
+
+typedef struct aof_write_req_s {
+    char*  buf;  /* 完整 RESP 命令的连续缓冲区 */
+    size_t len;  /* 总长度 */
+} aof_write_req_t;
+
+/* 全局 io_uring 环与 AOF 日志 fd，仅在 ENABLE_IO_URING_AOF 为 1 时存在 */
+static struct io_uring g_aof_ring;
+static int             g_aof_fd     = -1;
+static int             g_aof_inited = 0;
+
 /* 内部辅助：释放单个写请求占用的内存（必须使用 kvs_free 与外部保持一致） */
 static void aof_free_req(aof_write_req_t* req) {
     if (!req) {
@@ -330,10 +339,6 @@ void aof_io_uring_shutdown(void) {
     /* 先尽可能把 ring 中残留的完成事件处理掉，释放内存 */
     aof_io_uring_poll_completions();
 
-    if (g_kvs_fp_ring_inited) {
-        (void)kvs_fp_uring_end();
-    }
-
     if (g_aof_fd >= 0) {
         close(g_aof_fd);
         g_aof_fd = -1;
@@ -346,9 +351,12 @@ void aof_io_uring_shutdown(void) {
     printf("[io_uring_aof] io_uring AOF subsystem shutdown complete\n");
 }
 
-#else  /* !ENABLE_IO_URING_AOF */
+#endif /* ENABLE_IO_URING_AOF */
 
-/* 关闭宏时，提供空实现以防误用，这些函数不会改变任何行为 */
+#if !(ENABLE_IO_URING_FULL_SNAPSHOT || ENABLE_IO_URING_AOF)
+
+/* 两者皆关：提供空实现以防误用 */
+
 int aof_io_uring_init(const char* log_path) {
     (void)log_path;
     return 0;
@@ -394,5 +402,59 @@ int kvs_fp_uring_end(void) {
 void aof_io_uring_shutdown(void) {
 }
 
-#endif /* ENABLE_IO_URING_AOF */
+#else /*至少开启其一：为未开启的一侧提供空实现 */
 
+#if !ENABLE_IO_URING_FULL_SNAPSHOT
+
+int kvs_fp_uring_begin(const char* snapshot_path) {
+    (void)snapshot_path;
+    return 0;
+}
+
+void kvs_fp_uring_poll_completions(void) {
+}
+
+int kvs_fp_uring_submit_append(const char* data, size_t len) {
+    (void)data;
+    (void)len;
+    return 0;
+}
+
+void kvs_fp_uring_wait_all_completions(void) {
+}
+
+int kvs_fp_uring_end(void) {
+    return 0;
+}
+
+#endif /* !ENABLE_IO_URING_FULL_SNAPSHOT */
+
+#if !ENABLE_IO_URING_AOF
+
+int aof_io_uring_init(const char* log_path) {
+    (void)log_path;
+    return 0;
+}
+
+void aof_io_uring_poll_completions(void) {
+}
+
+int aof_io_uring_submit(const char* cmd, size_t len) {
+    (void)cmd;
+    (void)len;
+    return 0;
+}
+
+int aof_io_uring_submit_full_snapshot(const char* snapshot_path, const char* data, size_t len) {
+    (void)snapshot_path;
+    (void)data;
+    (void)len;
+    return 0;
+}
+
+void aof_io_uring_shutdown(void) {
+}
+
+#endif /* !ENABLE_IO_URING_AOF */
+
+#endif /* !(ENABLE_IO_URING_FULL_SNAPSHOT || ENABLE_IO_URING_AOF) */

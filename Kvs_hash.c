@@ -334,7 +334,7 @@ int kvs_hash_write_snapshot_to_file(hashtable_t* hash, FILE* file) {
         hashnode_t* node = hash->nodes[i];
         while (node != NULL) {
             if (node->key && node->value && node->key->mLength > 0 && node->value->mLength > 0) {
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
                 if (kvs_snapshot_append_one_kv_fp_uring(node->key, node->value) != 0) {
                     return -1;
                 }

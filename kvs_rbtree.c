@@ -600,7 +600,7 @@ static int rbtree_snapshot_inorder_write(rbtree* T, rbtree_node* node, FILE* fil
         return -1;
     }
     if (node->key && node->value && node->key->mLength > 0 && node->value->mLength > 0) {
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
         (void)file;
         if (kvs_snapshot_append_one_kv_fp_uring(node->key, node->value) != 0) {
             return -1;

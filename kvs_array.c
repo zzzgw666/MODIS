@@ -265,7 +265,7 @@ int kvs_array_write_snapshot_to_file(kvs_array_t* inst, FILE* file) {
             continue;
         }
         if (inst->table[i].key->mLength > 0 && inst->table[i].value->mLength > 0) {
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
             if (kvs_snapshot_append_one_kv_fp_uring(inst->table[i].key, inst->table[i].value) != 0) {
                 return -1;
             }

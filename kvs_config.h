@@ -55,6 +55,9 @@ typedef struct kvs_config {
     /* appendonly：是否把写命令追加到 AOF 文件（log_file），用于增量持久化/重放。 */
     int appendonly;
 
+    /* aof_async_queue：appendonly 开启时，是否启用后台写线程 + 无锁环异步刷盘（非 io_uring AOF 路径）。
+     * 为 no 时每条命令在提交路径上同步 flush_buffer_to_file。 */
+    int aof_async_queue;
     /* log_file：AOF 增量日志文件名，写命令追加的目标路径。 */
     char log_file[256];
     /* log_file_full_persistence：全量快照主文件路径，用于启动加载或全量恢复（历史上 LOG_FILE_FULL_PERSISTENCE）。 */

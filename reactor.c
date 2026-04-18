@@ -9,6 +9,10 @@
 extern void aof_io_uring_poll_completions(void);
 #endif
 
+#if ENABLE_IO_URING_FULL_SNAPSHOT
+extern void kvs_fp_uring_poll_completions(void);
+#endif
+
 
 // 1024 * 1024
 // ✅ 新增：限制每次最多接收 64KB
@@ -322,6 +326,11 @@ int reactor_start(unsigned short port) {
          */
         aof_io_uring_poll_completions();
 #endif
+
+#if ENABLE_IO_URING_FULL_SNAPSHOT
+        kvs_fp_uring_poll_completions();
+#endif
+
     }
     KVS_LOGN("Reactor", "Reactor 正在关闭...");
 

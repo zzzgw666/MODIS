@@ -889,11 +889,13 @@ static void aof_q_enqueue(msg_buffer_t* m) {
 
 static void* aof_writer_thread(void* arg) {
     (void)arg;
+#if !ENABLE_IO_URING_AOF
     FILE* fp = fopen(g_kvs_config.log_file, "ab");
     if (fp == NULL) {
         KVS_LOGW_ERRNO("AOF", "异步写盘线程打开日志失败");
         return NULL;
     }
+#endif
     const size_t mask = AOF_Q_CAP - 1u;
     for (;;) {
         size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
@@ -902,21 +904,61 @@ static void* aof_writer_thread(void* arg) {
             if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire)) {
                 break;
             }
+#if ENABLE_IO_URING_AOF
+            aof_io_uring_poll_completions();
+#endif
             sched_yield();
             continue;
         }
         msg_buffer_t* m = g_aof_q[h & mask];
         atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
-        if (m != NULL && m->msgs != NULL && m->mLength > 0)
+        if (m != NULL && m->msgs != NULL && m->mLength > 0) {
+#if ENABLE_IO_URING_AOF
+            (void)aof_io_uring_submit(m->msgs, (size_t)m->mLength);
+#else
             fwrite(m->msgs, 1, (size_t)m->mLength, fp);
+#endif
+        }
         destory_msg_buffer(m);
     }
+#if !ENABLE_IO_URING_AOF
     fclose(fp);
+#else
+    aof_io_uring_poll_completions();
+#endif
     return NULL;
 }
 
+// static void* aof_writer_thread(void* arg) {
+//     (void)arg;
+//     FILE* fp = fopen(g_kvs_config.log_file, "ab");
+//     if (fp == NULL) {
+//         KVS_LOGW_ERRNO("AOF", "异步写盘线程打开日志失败");
+//         return NULL;
+//     }
+//     const size_t mask = AOF_Q_CAP - 1u;
+//     for (;;) {
+//         size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
+//         size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_acquire);
+//         if (h == t) {
+//             if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire)) {
+//                 break;
+//             }
+//             sched_yield();
+//             continue;
+//         }
+//         msg_buffer_t* m = g_aof_q[h & mask];
+//         atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
+//         if (m != NULL && m->msgs != NULL && m->mLength > 0)
+//             fwrite(m->msgs, 1, (size_t)m->mLength, fp);
+//         destory_msg_buffer(m);
+//     }
+//     fclose(fp);
+//     return NULL;
+// }
+
 static void aof_writer_start(void) {
-    if (!g_kvs_config.appendonly || g_aof_writer_join_needed)
+    if (!g_kvs_config.appendonly || !g_kvs_config.aof_async_queue || g_aof_writer_join_needed)
         return;
     atomic_store(&g_aof_q_head, 0);
     atomic_store(&g_aof_q_tail, 0);
@@ -1045,7 +1087,7 @@ int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* va
     return 0;
 }
 
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
 int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value) {
     if (!key || !value || key->mLength <= 0 || value->mLength <= 0) {
         return 0;
@@ -1086,7 +1128,7 @@ int kvs_snapshot_save() {
         return -1;
     }
 
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
     if (kvs_fp_uring_begin(snapshot_path) != 0) {
         fclose(file);
         return -1;
@@ -1111,7 +1153,7 @@ int kvs_snapshot_save() {
 
     fclose(file);
 
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
     if (wr != 0) {
         (void)kvs_fp_uring_end();
         return -1;
@@ -1249,10 +1291,82 @@ int load_and_replay_commands() {
     return 0;
 }
 
+
+
+
+
+
+// int init_kvengine(void) {
+//     // 创建日志文件（如果不存在）
+// #if !ENABLE_IO_URING_AOF
+//     /* 未开启 io_uring 时，沿用原有 fopen 创建日志文件的逻辑 */
+//     FILE* log_file = fopen(g_kvs_config.log_file, "a");
+//     if (log_file == NULL) {
+//         KVS_LOGW("Init", "警告：无法创建增量持久化日志文件 '%s'", g_kvs_config.log_file);
+//     } else {
+//         fclose(log_file);
+//         KVS_LOGN("Init", "增量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file);
+//     }
+
+
+//     if (g_kvs_config.appendonly && g_kvs_config.aof_async_queue)
+//         aof_writer_start();
+
+
+// #else
+//     /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
+//     if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
+//         KVS_LOGW("Init", "错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘");
+//     }
+// #endif
+
+//     struct stat dir_st;
+//     if (stat(KVS_FULL_PERSISTENCE_DIR, &dir_st) != 0) {
+//         if (mkdir(KVS_FULL_PERSISTENCE_DIR, 0755) != 0) {
+//             KVS_LOGW("Init", "错误：无法创建全量快照目录 '%s'", KVS_FULL_PERSISTENCE_DIR);
+//         } else {
+//             KVS_LOGN("Init", "已创建全量快照目录 '%s'", KVS_FULL_PERSISTENCE_DIR);
+//         }
+//     }
+
+//     FILE* full_persistence_file = fopen(g_kvs_config.log_file_full_persistence, "a");
+//     if (full_persistence_file == NULL) {
+//         KVS_LOGW("Init", "警告：无法创建全量持久化日志文件 '%s'", g_kvs_config.log_file_full_persistence);
+//     } else {
+//         fclose(full_persistence_file);
+//         KVS_LOGN("Init", "全量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file_full_persistence);
+//     }
+
+//     /* 运行时选择存储结构（替代 USE_STRUCTURE 宏） */
+//     switch (g_kvs_config.data_structure) {
+//         case KVS_DS_ARRAY:
+//             memset(&global_array, 0, sizeof(kvs_array_t));
+//             kvs_array_creat(&global_array);
+//             break;
+//         case KVS_DS_RBTREE:
+//             memset(&global_rbtree, 0, sizeof(kvs_rbtree_t));
+//             kvs_rbtree_create(&global_rbtree);
+//             break;
+//         case KVS_DS_HASH:
+//             memset(&global_hash, 0, sizeof(kvs_hash_t));
+//             kvs_hash_create(&global_hash);
+//             break;
+//         default:
+//             memset(&global_rbtree, 0, sizeof(kvs_rbtree_t));
+//             kvs_rbtree_create(&global_rbtree);
+//             break;
+//     }
+
+//     return 0;
+// }
+
 int init_kvengine(void) {
-    // 创建日志文件（如果不存在）
-#if !ENABLE_IO_URING_AOF
-    /* 未开启 io_uring 时，沿用原有 fopen 创建日志文件的逻辑 */
+    // 创建 / 打开增量 AOF 文件；io_uring 与无锁队列由宏/配置独立组合
+#if ENABLE_IO_URING_AOF
+    if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
+        KVS_LOGW("Init", "错误：io_uring AOF 子系统初始化失败，将无法使用 io_uring 增量写盘");
+    }
+#else
     FILE* log_file = fopen(g_kvs_config.log_file, "a");
     if (log_file == NULL) {
         KVS_LOGW("Init", "警告：无法创建增量持久化日志文件 '%s'", g_kvs_config.log_file);
@@ -1260,18 +1374,10 @@ int init_kvengine(void) {
         fclose(log_file);
         KVS_LOGN("Init", "增量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file);
     }
-
-
-    if (g_kvs_config.appendonly)
-        aof_writer_start();
-
-
-#else
-    /* 开启 io_uring 时，使用 io_uring AOF 子系统初始化并顺带创建文件 */
-    if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
-        KVS_LOGW("Init", "错误：io_uring AOF 子系统初始化失败，将无法使用异步 AOF 写盘");
-    }
 #endif
+    /* aof_async_queue：仅决定是否起写线程 + SPSC 环；写盘走 fwrite 或 io_uring 由 ENABLE_IO_URING_AOF 决定 */
+    if (g_kvs_config.appendonly && g_kvs_config.aof_async_queue)
+        aof_writer_start();
 
     struct stat dir_st;
     if (stat(KVS_FULL_PERSISTENCE_DIR, &dir_st) != 0) {
@@ -1483,6 +1589,13 @@ void dest_kvengine(void) {
 #if ENABLE_HASH
     kvs_hash_destory(&global_hash);
 #endif
+
+
+#if ENABLE_IO_URING_FULL_SNAPSHOT
+    /* 若全量快照 ring 仍活跃，收尾释放（与增量 AOF ring 独立） */
+    (void)kvs_fp_uring_end();
+#endif
+
 
 #if ENABLE_IO_URING_AOF
     /* 关闭 io_uring AOF 子系统，确保所有 I/O 任务完成且内存释放干净 */

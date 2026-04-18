@@ -43,13 +43,19 @@ static int g_master_fd = -1; // [从机用] 记录主机
 /* ================== 修改结束 ================== */
 
 
-/* 是否启用 io_uring 异步 AOF 写盘：
- *  - 0：关闭（保持原有同步 fwrite/fclose 行为）
- *  - 1：开启（使用 io_uring 异步写 server_commands 日志）
+/* 是否启用 io_uring 写全量快照（独立 ring：kvs_fp_*，与增量 AOF 无关）：
+ *  - 0：关闭（快照沿用同步 fwrite）
+ *  - 1：开启
  */
+#define ENABLE_IO_URING_FULL_SNAPSHOT 0
+
+/* 是否启用 io_uring 异步增量 AOF 写盘（server_commands 日志，独立 ring）：
+ *  - 0：关闭（保持原有同步 fwrite / 写线程行为）
+ *  - 1：开启
+ */
+#define ENABLE_IO_URING_AOF  1
 
 #define ENABLE_FULL_SNAPSHOT 0
-#define ENABLE_IO_URING_AOF 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
 
@@ -89,7 +95,7 @@ void load_kv_data();
 size_t kvs_snapshot_kv_record_len(int klen, int vlen);
 int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* buf, size_t cap);
 int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* value);
-#if ENABLE_IO_URING_AOF
+#if ENABLE_IO_URING_FULL_SNAPSHOT
 int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value);
 #endif
 
@@ -270,7 +276,7 @@ int kvs_hash_create(hashtable_t* hash);
 
 
 
-/* ======================= io_uring AOF 接口（仅在开启宏时可见） ======================= */
+/* ======================= io_uring 增量 AOF（ENABLE_IO_URING_AOF） ======================= */
 #if ENABLE_IO_URING_AOF
 /* 初始化 io_uring AOF 子系统，通常在 init_kvengine 中调用 */
 int aof_io_uring_init(const char* log_path);
@@ -278,17 +284,18 @@ int aof_io_uring_init(const char* log_path);
 void aof_io_uring_poll_completions(void);
 /* 提交一条完整 RESP 命令进行异步 AOF 写盘，接口内部会拷贝数据 */
 int aof_io_uring_submit(const char* cmd, size_t len);
+/* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
+void aof_io_uring_shutdown(void);
+#endif
 
-/* 全量持久化专用 io_uring（独立 ring / 前缀 kvs_fp_），仅负责按偏移写缓冲区 */
+/* ======================= io_uring 全量快照（ENABLE_IO_URING_FULL_SNAPSHOT） ======================= */
+#if ENABLE_IO_URING_FULL_SNAPSHOT
 int kvs_fp_uring_begin(const char* snapshot_path);
 int kvs_fp_uring_begin_fd(int fd);
 void kvs_fp_uring_poll_completions(void);
 int kvs_fp_uring_submit_append(const char* data, size_t len);
 void kvs_fp_uring_wait_all_completions(void);
 int kvs_fp_uring_end(void);
-
-/* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
-void aof_io_uring_shutdown(void);
 #endif
 
 void kvs_filter_protocol(msg_buffer_t** tokens, int count, msg_buffer_t** presponse);
