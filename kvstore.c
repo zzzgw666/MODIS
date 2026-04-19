@@ -95,20 +95,14 @@ int get_sub_string_totalLength(char* s);
 #include <signal.h>
 #include <stdatomic.h>
 #include <sys/types.h>
-#include <sys/wait.h>
 #include <unistd.h>
 
-static void kvs_sigchld_reap_handler(int signo) {
-    (void)signo;
-    for (;;) {
-        int status = 0;
-        pid_t pid = waitpid(-1, &status, WNOHANG);
-        if (pid <= 0)
-            break;
-    }
-}
-
-static void kvs_install_sigchld_reaper_once(void) {
+/*
+ * SAVE/SYNC 采用 fork 后台落盘后，父进程不再 waitpid。
+ * 对 SIGCHLD 置 SIG_IGN：子进程退出时由内核直接回收，不产生僵尸，也无需在应用里轮询 waitpid。
+ * （POSIX.1-2001 起允许忽略 SIGCHLD；Linux 上忽略后子进程不会留僵尸。）
+ */
+static void kvs_install_sigchld_ignore_once(void) {
     static int installed = 0;
     if (installed)
         return;
@@ -116,25 +110,25 @@ static void kvs_install_sigchld_reaper_once(void) {
 
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
-    sa.sa_handler = kvs_sigchld_reap_handler;
+    sa.sa_handler = SIG_IGN;
     sigemptyset(&sa.sa_mask);
-    sa.sa_flags = SA_RESTART | SA_NOCLDSTOP;
+    sa.sa_flags = 0;
     sigaction(SIGCHLD, &sa, NULL);
 }
 
 /* 全量快照序号：父进程在 fork 前递增，子进程继承该值（COW）用于命名快照文件 */
 static unsigned long g_snapshot_seq = 0;
-/* @return 0: fork 成功（父进程立即返回；子进程后台落盘）
+/* @return 0: fork 成功（父进程立即返回，不跟踪子进程；子进程自行落盘并 _exit）
  *        -1: fork 失败
  */
 
 #ifndef ENABLEFORK
-#define ENABLEFORK 1
+#define ENABLEFORK 0
 #endif
 
 static int kvs_snapshot_save_fork_async(void) {
 #if ENABLEFORK
-    kvs_install_sigchld_reaper_once();
+    kvs_install_sigchld_ignore_once();
 #endif
 
     g_snapshot_seq++;
@@ -187,7 +181,7 @@ static int kvs_snapshot_save_fork_async(void) {
  */
 
 static int kvs_replication_sync_fork(void) {
-    kvs_install_sigchld_reaper_once();
+    kvs_install_sigchld_ignore_once();
 
     g_snapshot_seq++;
 

@@ -30,25 +30,30 @@ make
 - **关闭增量持久化**：关闭 AOF 落盘路径，用于对比落盘开销。
 - **Redis**：同样命令/key/value 分布下测得的数据。
 
-| 系统    | 场景           | 落盘方式    | 命令集      | 并发/连接 |      QPS | 备注                                                                    |
-| ------- | -------------- | ----------- | ----------- | --------: | -------: | ----------------------------------------------------------------------- |
-| KVStore | echo           | N/A         | ECHO        |    200000 | 11008.37 | ./single_send_client -m inc -c 200000 -p 2000                           |
-| KVStore | 关闭增量持久化 | 关闭        | SET/MOD/DEL |    200000 |  9854.16 | ./single_send_client -m inc -c 200000 -p 2000                           |
-| KVStore | 开启增量持久化 | 同步 fwrite | SET/MOD/DEL |    200000 |  8514.62 | ./single_send_client -m inc -c 200000 -p 2000                           |
-| KVStore | 开启增量持久化 | io_uring    | SET/MOD/DEL |    200000 |  8445.59 | ./single_send_client -m inc -c 200000 -p 2000                           |
-| Redis   | 关闭 AOF       | 关闭        | SET/DEL     |    200000 |  9864.36 | ./redis_single_send_client -m inc -c 200000 -p 6379<br />appendonly no  |
-| Redis   | 开启 AOF       | AOF         | SET/DEL     |    200000 |  9549.73 | ./redis_single_send_client -m inc -c 200000 -p 6379<br />appendonly yes |
+| 系统    | 场景     | 落盘            | 命令集      |   并发 |      QPS |
+| ------- | -------- | --------------- | ----------- | -----: | -------: |
+| KVStore | echo     | N/A             | ECHO        | 200000 | 13082.16 |
+| KVStore | 关持久化 | 关闭            | SET/MOD/DEL | 200000 | 12316.79 |
+| KVStore | 开持久化 | fwrite          | SET/MOD/DEL | 200000 | 10611.21 |
+| KVStore | 开持久化 | io_uring        | SET/MOD/DEL | 200000 | 10332.18 |
+| KVStore | 开持久化 | 无锁队列+fwrite | SET/MOD/DEL | 200000 | 12042.39 |
+| Redis   | 关 AOF   | 关闭            | SET/DEL     | 200000 |  9864.36 |
+| Redis   | 开 AOF   | AOF             | SET/DEL     | 200000 |  9549.73 |
+
+命令：KVStore 均为 `./single_send_client -m inc -c 200000 -p 2000`。Redis 为 `./redis_single_send_client -m inc -c 200000 -p 6379`，并分别配置 `appendonly no` / `appendonly yes`。
 
 ### 2) 全量持久化（SAVE）对业务吞吐的影响（固定 100 万条 SET）
 
 严格按你的要求：**固定 SET 总数 = 1,000,000**，比较不同 SAVE 触发频率对吞吐/延迟的影响。
 
-|  系统  |  SET 总数 | SAVE 频率（每 N 条 SET 触发 1 次） | 预期 SAVE 次数 |   QPS   |                        备                        |
-| :-----: | --------: | :--------------------------------: | :------------: | :------: | :----------------------------------------------: |
-| KVStore | 1,000,000 |         （100w 一次 SAVE）         |       1       | 8944.38 | ./save_test_client -c 1000000 -p 2000 -s 1000000 |
-| KVStore | 1,000,000 |         （10w 一次 SAVE）         |       10       | 8911.39 | ./save_test_client -c 1000000 -p 2000 -s 100000 |
-| KVStore | 1,000,000 |          （1w 一次 SAVE）          |      100      | 9746.11 |  ./save_test_client -c 1000000 -p 2000 -s 10000  |
-| KVStore | 1,000,000 |          （1k 一次 SAVE）          |      1000      | 11924.49 |  ./save_test_client -c 1000000 -p 2000 -s 1000  |
+|  系统  |  SET 总数 | SAVE 间隔  | SAVE 次数 | QPS (KVStore) | QPS(redis) |
+| :-----: | --------: | ---------- | --------: | ------------: | ---------- |
+| KVStore | 1,000,000 | 100w 条/次 |         1 |      12358.19 | 2503.59    |
+| KVStore | 1,000,000 | 10w 条/次  |        10 |      12483.93 | 6091.25    |
+| KVStore | 1,000,000 | 1w 条/次   |       100 |      12325.59 | 7984.67    |
+| KVStore | 1,000,000 | 1k 条/次   |      1000 |      14303.49 |            |
+
+命令：`./save_test_client -c 1000000 -p 2000 -s <间隔>`（上表 `-s` 分别为 `1000000` / `100000` / `10000` / `1000`）。
 
 ### 3) 批量处理（Pipeline）对比 Redis pipeline（10/20/40/80/160）
 
@@ -60,32 +65,90 @@ make
 
 测得qps:    **1196172.25**
 
-| 系统    | 模式     | 每批条数 | 总请求数 |   命令集   |       QPS |                             备注                             |
-| ------- | -------- | -------: | -------: | :---------: | --------: | :----------------------------------------------------------: |
-| KVStore | 批量处理 |       10 |     100w | SET/MOD/DEL | 125770.34 |    ./batch_send_client -m inc -c 1000000 -pip 10 -p 2000    |
-| KVStore | 批量处理 |       20 |     100w | SET/MOD/DEL | 213356.09 |    ./batch_send_client -m inc -c 1000000 -pip 20 -p 2000    |
-| KVStore | 批量处理 |       40 |     100w | SET/MOD/DEL | 345781.47 |    ./batch_send_client -m inc -c 1000000 -pip 40 -p 2000    |
-| KVStore | 批量处理 |       80 |     100w | SET/MOD/DEL | 533617.93 |    ./batch_send_client -m inc -c 1000000 -pip 80 -p 2000    |
-| KVStore | 批量处理 |      160 |     100w | SET/MOD/DEL | 728332.12 |    ./batch_send_client -m inc -c 1000000 -pip 160 -p 2000    |
-| Redis   | pipeline |       10 |     100w |   SET/DEL   | 117591.72 | ./redis_batch_send_client -m inc -c 1000000 -pip 10 -p 6379 |
-| Redis   | pipeline |       20 |     100w |   SET/DEL   | 206100.58 | ./redis_batch_send_client -m inc -c 1000000 -pip 20 -p 6379 |
-| Redis   | pipeline |       40 |     100w |   SET/DEL   | 295246.53 | ./redis_batch_send_client -m inc -c 1000000 -pip 40 -p 6379 |
-| Redis   | pipeline |       80 |     100w |   SET/DEL   | 498007.97 | ./redis_batch_send_client -m inc -c 1000000 -pip 80 -p 6379 |
-| Redis   | pipeline |      160 |     100w |   SET/DEL   | 630517.02 | ./redis_batch_send_client -m inc -c 1000000 -pip 160 -p 6379 |
+| 系统    | 模式     | 每批 | 总请求 | 命令集      |                 QPS |
+| ------- | -------- | ---: | -----: | ----------- | ------------------: |
+| KVStore | 批量     |   10 |   100w | SET/MOD/DEL | **121462.41** |
+| KVStore | 批量     |   20 |   100w | SET/MOD/DEL | **223613.60** |
+| KVStore | 批量     |   40 |   100w | SET/MOD/DEL | **353731.87** |
+| KVStore | 批量     |   80 |   100w | SET/MOD/DEL | **540540.54** |
+| KVStore | 批量     |  160 |   100w | SET/MOD/DEL | **739644.97** |
+| Redis   | pipeline |   10 |   100w | SET/DEL     |           117591.72 |
+| Redis   | pipeline |   20 |   100w | SET/DEL     |           206100.58 |
+| Redis   | pipeline |   40 |   100w | SET/DEL     |           295246.53 |
+| Redis   | pipeline |   80 |   100w | SET/DEL     |           498007.97 |
+| Redis   | pipeline |  160 |   100w | SET/DEL     |           630517.02 |
+
+命令：KVStore 为 `./batch_send_client -m inc -c 1000000 -pip <每批> -p 2000`；Redis 为 `./redis_batch_send_client -m inc -c 1000000 -pip <每批> -p 6379`（每批即上表「每批」列）。
 
 ### 4) 主从同步对比（开启 vs 关闭）
 
 说明：在同一套压测命令、并发与网络环境下，对比**启用主从同步（从机 + 复制链路）与关闭主从（仅单机 master，无 replica）**的吞吐。具体命令与 `kvstore.conf` 中 `replicaof` 等配置以你实际测试为准，把结果填入 QPS。（关闭增量持久化）
 
-| 主从同步 | 说明                        | 命令集 | 并发/连接 |     QPS | 备注 |
-| -------- | --------------------------- | ------ | --------: | ------: | ---- |
-| 开启     | 从机接入，主从复制/同步生效 | 待测   |         1 | 9710.58 |      |
-| 关闭     | 单机运行，不配置从机/不同步 | 待测   |         1 | 9780.05 |      |
+| 主从                   |     QPS | 并发 |
+| ---------------------- | ------: | ---: |
+| 开启（从机接入复制）   | 9710.58 |    1 |
+| 关闭（单机无 replica） | 9780.05 |    1 |
 
-| 主从同步方式 | 说明                                                             | 命令集                                                 | 并发/连接 |       QPS | 备注 |
-| ------------ | ---------------------------------------------------------------- | ------------------------------------------------------ | --------: | --------: | ---- |
-| ebpf         | 主机端epbf截取recv接受的消息后再以客户端的方式发送给主机         | ./batch_send_client -m dec -c 2000000 -p 2000 -pip 160 |         1 | 513874.61 |      |
-| 直接转发     | 主机端把接收后的消息直接同样的转发给从机然后再继续自己的业务处理 | ./batch_send_client -m dec -c 2000000 -p 2000 -pip 160 |         1 | 497883.99 |      |
+命令集 / `replicaof` 等待测，与 `kvstore.conf` 一致。
+
+| 方式     |       QPS | 并发 |
+| -------- | --------: | ---: |
+| ebpf     | 513874.61 |    1 |
+| 直接转发 | 497883.99 |    1 |
+
+- **ebpf**：主机 eBPF 截 `recv` 消息，再以客户端方式发回主机。
+- **直接转发**：主机收到后原样转发从机，再继续本地业务。
+- **命令（两次相同）**：`./batch_send_client -m dec -c 2000000 -p 2000 -pip 160`
+
+### 5) `rdma_test/`：RDMA 与 TCP `sendfile` 单文件传输吞吐对比
+
+说明：
+
+- **目录**：`rdma_test/`，进入后执行 `make` 生成 `sendfile_file_server`、`sendfile_file_client`、`rdma_file_server`、`rdma_file_client`。
+- **传输内容**：由宏 `FILE_TO_SEND` / `FILE_SAVE_AS`（默认 `send.txt` → `received.txt`）；**下表与摘录共用同一文件大小**（见「统一数据」一行）。
+- **角色**：两种都是「接收端 = 监听方、落盘」，「发送端 = 主动连接、读文件发送」。RDMA 与 sendfile **默认共用端口宏**（如 `3000`），**同一时刻只跑一种接收端**，否则端口冲突。
+- **计时**：只测**发送端**「从开始进入传文件到发完」这一段（看日志 `[xxx client] xfer`）；不含建连；RDMA 这侧不含先把整文件读进内存。
+
+**测试命令（复现时：先起服务端，再起客户端）：**
+
+```bash
+# —— sendfile 对照组 ——
+cd rdma_test
+make
+./sendfile_file_server    # 终端 A：接收端监听
+./sendfile_file_client     # 终端 B：发送端（读 send.txt，TCP sendfile）
+
+# —— RDMA 组（勿与上组同时占用同一监听端口）——
+./rdma_file_server        # 终端 A
+./rdma_file_client        # 终端 B：发送端（读 send.txt，RDMA WRITE）
+```
+
+**统一数据**：**411980100 字节（392.895 MiB）** — 两次测试同一文件、同一环境一次实测。
+
+| 方式             | 耗时 (s) |  MiB/s | 接收端                   | 发送端                   |
+| ---------------- | -------: | -----: | ------------------------ | ------------------------ |
+| TCP `sendfile` | 1.251643 | 313.90 | `sendfile_file_server` | `sendfile_file_client` |
+| RDMA             | 4.983854 |  78.83 | `rdma_file_server`     | `rdma_file_client`     |
+
+（TCP 为内核 `sendfile` 发送路径；RDMA 为 `SEND` 协商 + `RDMA WRITE` + `SEND` 完成通知。可执行文件在 `rdma_test/` 目录，运行前加 `./`。）
+
+**原始输出摘录：**
+
+```text
+zzzgw: $ ./sendfile_file_client
+[sendfile client] xfer: elapsed 1.251643 s, 411980100 bytes (392.895 MiB), 313.90 MiB/s
+sendfile: exit.
+
+zzzgw: $ ./rdma_file_client
+send: connected to recv (RDMA client, same role as kvs_rdma_sync_send).
+send: file size = 411980100 bytes
+send: got remote buf addr=0x00007fa606ece010 rkey=0000277b len=411980100
+[rdma client] xfer: elapsed 4.983854 s, 411980100 bytes (392.895 MiB), 78.83 MiB/s
+send: file transfer finished.
+send: exit.
+```
+
+> 注：RDMA 与 TCP 的绝对数值强依赖网卡、RoCE/IB 配置、对端机器负载与是否同机；上表仅为**示例环境**下的一次对比，换机器请重新跑命令更新表格。
 
 ---
 

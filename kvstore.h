@@ -53,7 +53,7 @@ static int g_master_fd = -1; // [从机用] 记录主机
  *  - 0：关闭（保持原有同步 fwrite / 写线程行为）
  *  - 1：开启
  */
-#define ENABLE_IO_URING_AOF  1
+#define ENABLE_IO_URING_AOF  0
 
 #define ENABLE_FULL_SNAPSHOT 0
 
