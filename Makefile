@@ -1,6 +1,11 @@
 # 编译器定义
 CC = gcc
 
+# jemalloc 开关：make USE_JEMALLOC=1
+USE_JEMALLOC ?= 0
+# 若 jemalloc 不在系统默认路径，可传入例如：make USE_JEMALLOC=1 JEMALLOC_LIB_DIR=/usr/local/lib
+JEMALLOC_LIB_DIR ?=
+
 # 编译和链接标志
 # -I: 指定头文件搜索路径
 # -L: 指定库文件搜索路径
@@ -11,6 +16,13 @@ FLAGS = -g \
         -L ./NtyCo/ \
         -lntyco -lpthread -luring -ldl \
         -lrdmacm -libverbs
+
+ifeq ($(USE_JEMALLOC),1)
+FLAGS += -DUSE_JEMALLOC -ljemalloc
+ifneq ($(strip $(JEMALLOC_LIB_DIR)),)
+FLAGS += -L $(JEMALLOC_LIB_DIR) -Wl,-rpath,$(JEMALLOC_LIB_DIR)
+endif
+endif
 
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \

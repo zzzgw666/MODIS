@@ -274,26 +274,39 @@ int processInputBuffer(struct conn* c) {
         return 0;
     }
 
-    /* 纯回显模式：由 kvstore.conf 的 server-raw-echo（g_kvs_config.server_raw_echo）控制 */
+      /* 纯回显模式：由 kvstore.conf 的 server-raw-echo（g_kvs_config.server_raw_echo）控制 */
     if (g_kvs_config.server_raw_echo) {
         clean_conn_list_send(c);
 
         int n = ReusableRecvBuffer->used_length;
-        char* buf = (char*)kvs_malloc((size_t)n);
-        if (buf && n > 0) {
-            memcpy(buf, ReusableRecvBuffer->buffer, (size_t)n);
-            c->wbuffer = buf;
-            c->wlength = n;
-            c->send_length = 0;
-        } else {
-            if (buf)
-                kvs_free(buf);
-            c->wbuffer = NULL;
-            c->wlength = 0;
-            c->send_length = 0;
-        }
+        if (n > 0) {
+            /* 原地回发复用读缓冲：这里直接 send 循环，尽量一次发完，避免任何拷贝 */
+            int sent = 0;
+            while (sent < n) {
+                int need = n - sent;
+                ssize_t wn = send(c->fd, ReusableRecvBuffer->buffer + sent, (size_t)need, 0);
+                if (wn <= 0) {
+                    if (errno == EINTR)
+                        continue;
+                    if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                        /* 内核写缓冲满：把进度挂到 conn 上，交给 EPOLLOUT 续发 */
+                        c->wbuffer = ReusableRecvBuffer->buffer;
+                        c->wlength = n;
+                        c->send_length = sent;
+                        break;
+                    }
+                    KVS_LOGW_ERRNO("Server", "send error or client closed");
+                    clean_conn_list_send(c);
+                    return -1;
+                }
+                sent += (int)wn;
+            }
 
-        ReusableRecvBuffer->used_length = 0;
+            /* 若已发完（没有挂起续发），则此轮消费完复用读缓冲 */
+            if (sent >= n) {
+                ReusableRecvBuffer->used_length = 0;
+            }
+        }
         responses_collection_clear(&responses);
         tokens_clear(tokens, 10);
         return 0;

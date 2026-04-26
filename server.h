@@ -17,7 +17,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
-#define CONNECTION_SIZE 1024
+#define CONNECTION_SIZE 1024000
 #define BUFFER_LENGTH 1024
 
 typedef int (*RCALLBACK)(int fd);

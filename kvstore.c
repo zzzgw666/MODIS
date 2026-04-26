@@ -13,6 +13,12 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
+
+#ifdef USE_JEMALLOC
+#include <jemalloc/jemalloc.h>
+#endif
+
+
 #if ENABLE_ARRAY
 extern kvs_array_t global_array;
 #endif
@@ -999,8 +1005,25 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
         return;
     }
 
-    fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
+    // fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
 
+    size_t n = fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
+    // if (n != (size_t)msg->mLength) {
+    //     KVS_LOGW_ERRNO("AOF", "AOF fwrite 写入不完整");
+    //     fclose(file);
+    //     return;
+    // }
+
+    // if (fflush(file) != 0) {
+    //     KVS_LOGW_ERRNO("AOF", "AOF fflush 失败");
+    //     fclose(file);
+    //     return;
+    // }
+    // if (fsync(fileno(file)) != 0) {
+    //     KVS_LOGW_ERRNO("AOF", "AOF fsync 失败");
+    //     fclose(file);
+    //     return;
+    // }
     fclose(file);
 #endif
 }

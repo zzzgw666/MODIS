@@ -198,7 +198,7 @@ int kvs_rbtree_write_snapshot_to_file(rbtree* T, FILE* file);
 
 #define MAX_KEY_LEN	128
 #define MAX_VALUE_LEN	512
-#define MAX_TABLE_SIZE	3777777
+#define MAX_TABLE_SIZE	4194304
 
 #define ENABLE_KEY_POINTER 1
  

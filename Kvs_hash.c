@@ -7,17 +7,23 @@ kvs_hash_t global_hash;
 
 // ============================================================================
 // 辅助函数：计算哈希值（处理 RESP 格式的 key）
+// - 热路径：避免在循环体内做取模（%）运算
+// - 使用 FNV-1a（32-bit）后在末尾一次性取模
 // ============================================================================
 static int _hash(msg_buffer_t* key, int size) {
-    if (!key)
+    if (key == NULL || key->msgs == NULL || key->mLength <= 0 || size <= 0) {
         return -1;
-    int sum = 0;
-
-    // 使用 msg_buffer 的长度字段，避免依赖字符串终止符
-    for (int i = 0; i < key->mLength; i++) {
-        sum = (sum * 128 % size + key->msgs[i]) % size;
     }
-    return sum % size;
+
+    uint32_t h = 2166136261u; /* FNV offset basis */
+    const unsigned char* p = (const unsigned char*)key->msgs;
+    int n = key->mLength;
+    for (int i = 0; i < n; i++) {
+        h ^= (uint32_t)p[i];
+        h *= 16777619u; /* FNV prime */
+    }
+
+    return (int)(h % (uint32_t)size);
 }
 
 // ============================================================================
@@ -107,7 +113,7 @@ int kvs_hash_set(hashtable_t *hash, msg_buffer_t **pkey, msg_buffer_t **pvalue) 
         return -1;
 
     msg_buffer_t *key = *pkey;
-    int idx = _hash(key, MAX_TABLE_SIZE);
+    int idx = _hash(key, hash->max_slots);
     if (idx < 0) 
         return -1;
 
@@ -140,7 +146,7 @@ msg_buffer_t *kvs_hash_get(hashtable_t *hash, msg_buffer_t *key) {
     if (!hash || !key) 
         return NULL;
 
-    int idx = _hash(key, MAX_TABLE_SIZE);
+    int idx = _hash(key, hash->max_slots);
     if (idx < 0) 
         return NULL;
 
@@ -164,7 +170,7 @@ int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, msg_buffer_t **pvalue) {
     if (!hash || !key || !pvalue || !*pvalue)
         return -1;
 
-    int idx = _hash(key, MAX_TABLE_SIZE);
+    int idx = _hash(key, hash->max_slots);
     if (idx < 0)
         return -1;
 
@@ -201,7 +207,7 @@ int kvs_hash_del(hashtable_t *hash, msg_buffer_t *key) {
     if (!hash || !key) 
         return -1;
 
-    int idx = _hash(key, MAX_TABLE_SIZE);
+    int idx = _hash(key, hash->max_slots);
     if (idx < 0)
         return -1;
 

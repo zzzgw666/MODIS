@@ -205,7 +205,8 @@ int init_server(unsigned short port) {
     }
 
     // listen第二个参数内核中已完成握手、等待程序处理的连接队列长度
-    listen(sockfd, 10);
+    // listen(sockfd, 10);
+     listen(sockfd, SOMAXCONN);
     // printf("listen finshed: %d\n", sockfd); // 3
 
     return sockfd;
