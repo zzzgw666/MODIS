@@ -42,7 +42,27 @@ make
 
 命令：KVStore 均为 `./single_send_client -m inc -c 200000 -p 2000`。Redis 为 `./redis_single_send_client -m inc -c 200000 -p 6379`，并分别配置 `appendonly no` / `appendonly yes`。
 
-### 2) 全量持久化（SAVE）对业务吞吐的影响（固定 100 万条 SET）
+### 并发环境对比：
+
+压测命令：
+
+> **redis-benchmark -h 127.0.0.1 -p 2000 -n 1000000 -r 10000000 -c 1000 -P 10 SET rand_int rand_int**
+
+开增量持久化：
+
+| 系统    | qps       |
+| ------- | --------- |
+| KVStore | 470366.91 |
+| Redis   | 439947.22 |
+
+不开增量持久化：
+
+| 系统    | qps       |
+| ------- | --------- |
+| KVStore | 718390.81 |
+| Redis   | 591016.56 |
+
+### 2) 全量持久化（SAVE）对业务吞吐的影响（固定 100 万条 SET
 
 严格按你的要求：**固定 SET 总数 = 1,000,000**，比较不同 SAVE 触发频率对吞吐/延迟的影响。
 
