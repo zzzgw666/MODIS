@@ -532,6 +532,53 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
 //     return (*response_ptr)->mLength;
 // }
 
+
+
+
+static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
+    if (response_ptr == NULL) return -1;
+
+    /*
+     * RESP3 HELLO reply should be a map.
+     * Minimal set to satisfy common clients (e.g. go-redis) during handshake.
+     *
+     * %7
+     * +server +redis
+     * +version +0.0.0
+     * +proto :3
+     * +id :1
+     * +mode +standalone
+     * +role +master
+     */
+    static const char hello_map[] =
+        "%6\r\n"
+        "+server\r\n+redis\r\n"
+        "+version\r\n+0.0.0\r\n"
+        "+proto\r\n:3\r\n"
+        "+id\r\n:1\r\n"
+        "+mode\r\n+standalone\r\n"
+        "+role\r\n+master\r\n";
+
+    const int len = (int)(sizeof(hello_map) - 1);
+    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    if (out == NULL) return -1;
+    out->msgs = (char*)kvs_malloc((size_t)len + 1);
+    if (out->msgs == NULL) {
+        kvs_free(out);
+        return -1;
+    }
+    memcpy(out->msgs, hello_map, (size_t)len);
+    out->msgs[len] = '\0';
+    out->mLength = len;
+    *response_ptr = out;
+    return len;
+}
+
+
+
+
+
+
 /********************************************************************************************************* */
 int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
     // [约定] kvs_filter_protocol 若接管某个 token，需要把 tokens[i] 置 NULL
@@ -820,6 +867,22 @@ int kvs_protocol_Execute(msg_buffer_t** tokens, int count, msg_buffer_t** prespo
             break;
 
         default:
+
+            // 兼容 Redis 连接握手命令：HELLO ...（暂不做认证，直接放过）
+            // 例如：*5 $5 hello $1 3 $4 auth $7 default $6 123456
+            if (count >= 1 && tokens[0] && tokens[0]->msgs) {
+                char* cmd0 = tokens[0]->msgs;
+                int cmd0_len = tokens[0]->mLength; // tokens[i]->msgs 已是纯文本
+                if (cmd0_len == 5 && (cmd0[0] == 'h' || cmd0[0] == 'H') && (cmd0[1] == 'e' || cmd0[1] == 'E') && (cmd0[2] == 'l' || cmd0[2] == 'L') && (cmd0[3] == 'l' || cmd0[3] == 'L') && (cmd0[4] == 'o' || cmd0[4] == 'O')) {
+                    /*
+                     * go-redis 会用 HELLO 3 协商 RESP3，并期待 map reply。
+                     * 这里直接回一个最小 RESP3 map，让客户端握手通过。
+                     */
+                    length = kvs_build_resp3_hello(presponse);
+                    break;
+                }
+            }
+
             // count >= 3, tokens[0] / tokens[1] / tokens[2] 长得就是：
             // tokens[0] -> "$6\r\nCONFIG\r\n"
             // tokens[1] -> "$3\r\nGET\r\n"
