@@ -29,26 +29,35 @@ static int _hash(msg_buffer_t* key, int size) {
 // ============================================================================
 // 辅助函数：创建哈希节点（完全模仿红黑树风格）
 // ============================================================================
-static hashnode_t *_create_node(msg_buffer_t **pkey, msg_buffer_t **pvalue) {
+static hashnode_t* _create_node(const msg_buffer_t* key, const msg_buffer_t* value) {
     hashnode_t* node = (hashnode_t*)kvs_malloc(sizeof(hashnode_t));
     if (!node)
         return NULL;
 
 #if ENABLE_KEY_POINTER
-    if (pkey == NULL || pvalue == NULL || *pkey == NULL || *pvalue == NULL) {
+    if (key == NULL || value == NULL) {
         kvs_free(node);
         return NULL;
     }
 
-    // 托管 tokens 里的 key/value 指针，不做拷贝
-    node->key = *pkey;
-    node->value = *pvalue;
-    *pkey = NULL;
-    *pvalue = NULL;
+    // 拷贝 tokens 里的 key/value
+    node->key = kvs_sub_cmd_copy(key->msgs, key->mLength);
+    node->value = kvs_sub_cmd_copy(value->msgs, value->mLength);
+
+    if (node->key == NULL || node->value == NULL) {
+        if (node->key)
+            destory_msg_buffer(node->key);
+        if (node->value)
+            destory_msg_buffer(node->value);
+        kvs_free(node);
+        return NULL;
+    }
+
 #else
-    // 非指针模式（如果启用）
-    strncpy(node->key, pkey, MAX_KEY_LEN);
-    strncpy(node->value, pvalue, MAX_VALUE_LEN);
+    (void)key;
+    (void)value;
+    kvs_free(node);
+    return NULL;
 #endif
 
     node->next = NULL;
@@ -108,26 +117,25 @@ void kvs_hash_destory(hashtable_t *hash) {
 // ============================================================================
 // SET：插入键值对（完全模仿红黑树的 kvs_rbtree_set）
 // ============================================================================
-int kvs_hash_set(hashtable_t *hash, msg_buffer_t **pkey, msg_buffer_t **pvalue) {
-    if (!hash || !pkey || !pvalue || !*pkey || !*pvalue)
+int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t* value) {
+    if (!hash || !key || !value )
         return -1;
 
-    msg_buffer_t *key = *pkey;
-    int idx = _hash(key, hash->max_slots);
+    int idx = _hash((msg_buffer_t*)key, hash->max_slots);
     if (idx < 0) 
         return -1;
 
     // 检查 key 是否已存在（使用 kvs_strcmp 定长比较）
     hashnode_t *node = hash->nodes[idx];
     while (node != NULL) {
-        if (kvs_strcmp(node->key, key) == 0) {
+        if (kvs_strcmp(node->key, (msg_buffer_t*)key) == 0) {
             return 1; // 已存在
         }
         node = node->next;
     }
 
     // 创建新节点并插入到链表头部
-    hashnode_t *new_node = _create_node(pkey, pvalue);
+    hashnode_t *new_node = _create_node(key, value);
     if (!new_node) {
         return -2; // 内存分配失败
     }
@@ -163,11 +171,12 @@ msg_buffer_t *kvs_hash_get(hashtable_t *hash, msg_buffer_t *key) {
     return NULL;
 }
 
+
 // ============================================================================
 // MOD：修改 value（完全模仿红黑树的 kvs_rbtree_mod）
 // ============================================================================
-int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, msg_buffer_t **pvalue) {
-    if (!hash || !key || !pvalue || !*pvalue)
+int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, const msg_buffer_t *new_value) {
+    if (!hash || !key || !new_value)
         return -1;
 
     int idx = _hash(key, hash->max_slots);
@@ -189,12 +198,14 @@ int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, msg_buffer_t **pvalue) {
     }
 
 #if ENABLE_KEY_POINTER
-    // 托管新的 value，旧 value 由 hash 释放
+    msg_buffer_t* nv = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+    if (nv == NULL)
+        return -2;
     destory_msg_buffer(node->value);
-    node->value = *pvalue;
-    *pvalue = NULL;
+    node->value = nv;
 #else
-    strncpy(node->value, *pvalue, MAX_VALUE_LEN);
+    (void)node;
+    return -1;
 #endif
 
     return 0;
@@ -212,7 +223,7 @@ int kvs_hash_del(hashtable_t *hash, msg_buffer_t *key) {
         return -1;
 
     hashnode_t *head = hash->nodes[idx];
-    if (head == NULL) 
+    if (head == NULL)
         return 1; // 不存在
 
     // 检查头节点

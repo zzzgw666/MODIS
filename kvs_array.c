@@ -50,26 +50,20 @@ void kvs_array_destory(kvs_array_t* inst) {
     }
     inst->total = 0;
 }
-
 /**
- * @brief SET：在数组中插入键值对（msg_buffer_t 托管模式）
- * @param pkey   传入 tokens 中 key 的地址；成功后本函数会接管并置 *pkey = NULL
- * @param pvalue 传入 tokens 中 value 的地址；成功后本函数会接管并置 *pvalue = NULL
- * @return < 0: error; 0: success; 1: already exists
+ * @brief SET：插入键值对；key/value 仅作读源（如指向 recv），表内保存 kvs_sub_cmd_copy 副本
+ * @return < 0: error（含 -2 分配失败）; 0: success; 1: already exists
  */
-int kvs_array_set(kvs_array_t* inst, msg_buffer_t** pkey, msg_buffer_t** pvalue) {
+int kvs_array_set(kvs_array_t* inst, const msg_buffer_t* key, const msg_buffer_t* value) {
 
-    if (inst == NULL || pkey == NULL || pvalue == NULL || *pkey == NULL || *pvalue == NULL)
+    if (inst == NULL || key == NULL || value == NULL)
         return -1;
-
-    msg_buffer_t* key = *pkey;
-    msg_buffer_t* value = *pvalue;
 
     // 1) 先查重：这里只比较，不接管入参内存
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
         if (inst->table[i].key != NULL) {
             // 使用 kvs_strcmp 定长比较，避免溢出
-            if (kvs_strcmp(inst->table[i].key, key) == 0) {
+            if (kvs_strcmp(inst->table[i].key, (msg_buffer_t*)key) == 0) {
                 return 1; // 已存在
             }
         }
@@ -80,23 +74,29 @@ int kvs_array_set(kvs_array_t* inst, msg_buffer_t** pkey, msg_buffer_t** pvalue)
         return -1; // 数组已满
     }
 
-    // 3) 找到空槽后直接托管 key/value（不做拷贝）
+    msg_buffer_t* kcopy = kvs_sub_cmd_copy(key->msgs, key->mLength);
+    msg_buffer_t* vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
+    if (kcopy == NULL || vcopy == NULL) {
+        if (kcopy)
+            destory_msg_buffer(kcopy);
+        if (vcopy)
+            destory_msg_buffer(vcopy);
+        return -2;
+    }
+
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
         if (inst->table[i].key == NULL) {
-            inst->table[i].key = key;
-            inst->table[i].value = value;
+            inst->table[i].key = kcopy;
+            inst->table[i].value = vcopy;
             inst->total++;
-            // 把所有权从 tokens 转移给数组，调用方后续清理时会跳过 NULL
-            *pkey = NULL;
-            *pvalue = NULL;
             return 0;
         }
     }
 
-    // 理论上不会到这里
+    destory_msg_buffer(kcopy);
+    destory_msg_buffer(vcopy);
     return -1;
 }
-
 /**
  * @brief GET：按 key 查询 value（仅借用返回，不转移所有权）
  * @param key 临时比较参数，不托管；通常来自 tokens，后续由外层统一清理
@@ -156,13 +156,11 @@ int kvs_array_del(kvs_array_t *inst, msg_buffer_t *key) {
 }
 
 /**
- * @brief MOD：修改数组中的 value
- * @param key 临时比较参数，不托管；通常来自 tokens，后续由外层统一清理
- * @param pvalue 传入 tokens 中 value 的地址；成功后本函数会接管并置 *pvalue = NULL
- * @return < 0: error; 0: success; 1: not found
+ * @brief MOD：修改 value（先拷贝新 value，成功后再替换并释放旧 value）
  */
-int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue) {
-    if (inst == NULL || key == NULL || pvalue == NULL || *pvalue == NULL)
+int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value) {
+
+    if (inst == NULL || key == NULL || new_value == NULL)
         return -1;
     
     // 遍历数组查找并修改（完全模仿红黑树的 kvs_rbtree_mod）
@@ -173,15 +171,18 @@ int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, msg_buffer_t **pvalue) {
         
         // 使用 kvs_strcmp 定长比较
         if (kvs_strcmp(inst->table[i].key, key) == 0) {
+            msg_buffer_t* vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+            if (vcopy == NULL)
+                return -2;
             destory_msg_buffer(inst->table[i].value);
-            inst->table[i].value = *pvalue;
-            *pvalue = NULL;
+            inst->table[i].value = vcopy;
             return 0;
         }
     }
     
     return 1; // 不存在
 }
+
 
 /**
  * @brief EXIST：检查 key 是否存在

@@ -121,27 +121,16 @@ int responses_collection_pack(responses_collection_t* responses, struct conn* c)
     return 0;
 }
 
-/*
- * 约定：
- * - tokens[i] != NULL：说明还未被托管，需在这里深度释放
- * - tokens[i] == NULL：说明已被 kvs_filter_protocol 托管并置空，这里不再管
- */
+/* tokens 首址 + 数量：只把各 slot 的引用清零，不 free（msgs 指向复用读缓冲） */
 
-void tokens_clear(msg_buffer_t* tokens[10], int cmd_count) {
+void tokens_clear(msg_buffer_t* tokens, int cmd_count) {
+    if (tokens == NULL)
+        return;
     if (cmd_count > 10)
         cmd_count = 10;
     for (int i = 0; i < cmd_count; i++) {
-        // printf("i: %d\n",i);
-        if (!tokens[i])
-            continue;
-
-        if (tokens[i]->msgs) {
-            kvs_free(tokens[i]->msgs);
-            tokens[i]->msgs = NULL;
-        }
-        tokens[i]->mLength = 0;
-        kvs_free(tokens[i]); // [修复] 本体也要释放
-        tokens[i] = NULL;
+        tokens[i].msgs = NULL;
+        tokens[i].mLength = 0;
     }
 }
 
@@ -259,13 +248,13 @@ static void echo_response(msg_buffer_t** tokens, int count, msg_buffer_t** presp
 }
 
 
+
+
+
 /* 🟢 协议解析 + 调 kvs 业务（kvs_filter_protocol）；主从静默在下方网络层判断 */
 int processInputBuffer(struct conn* c) {
-    msg_buffer_t* tokens[10];
 
-    for (int i = 0; i < 10; i++) {
-        tokens[i] = NULL;
-    }
+    msg_buffer_t tokens[10];
 
     responses_collection_t responses = {0};
 
@@ -412,16 +401,8 @@ int processInputBuffer(struct conn* c) {
                 goto parsing_complete;
             }
 
-            tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
-
-            // [修复] +1 方便补 '\0'
-            tokens[i]->msgs = (char*)kvs_malloc((size_t)str_len + 1);
-
-            memcpy(tokens[i]->msgs, iter, str_len);
-
-            tokens[i]->mLength = str_len;
-
-            tokens[i]->msgs[str_len] = '\0';
+            tokens[i].mLength = str_len;
+            tokens[i].msgs = iter;
 
             ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, str_len);
             //此时在\r上
@@ -441,8 +422,16 @@ int processInputBuffer(struct conn* c) {
 
         msg_buffer_t* single_response = NULL;
 
-        kvs_filter_protocol(tokens, cmd_count, &single_response);
-
+        /*
+         * 整条 RESP 命令字节区间：[next_parsing_pos, iter] 闭区间。
+         * 进入 while 时 next_parsing_pos 指向本命令的 '*'；内层 for 结束后 iter 指向最后一个 bulk 的结尾 '\n'。
+         * 长度 = iter - next_parsing_pos + 1，与 AOF/语义一致，勿改成 iter - start（会少 1 字节）。
+         */
+        msg_buffer_t cmd_string;
+        cmd_string.msgs = ReusableRecvBuffer->next_parsing_pos;
+        cmd_string.mLength = (int)(iter - ReusableRecvBuffer->next_parsing_pos) + 1;
+        kvs_filter_protocol(tokens, cmd_count, &single_response, &cmd_string);
+ 
         tokens_clear(tokens, cmd_count);
 
         /* 🟢 网络层主从之三：从机 + 连接来自 master_host → 本包响应不入队（与 kv 层无关） */

@@ -478,36 +478,41 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
 }
 
 /**
- * @brief RSET：插入键值对（托管模式）
- * @param pkey key 指针地址，成功后置空 *pkey
- * @param pvalue value 指针地址，成功后置空 *pvalue
+ * @brief RSET：插入键值对；表内保存 kvs_sub_cmd_copy 副本，与 tokens/recv 生命周期无关
  */
-int kvs_rbtree_set(kvs_rbtree_t* inst, msg_buffer_t** pkey, msg_buffer_t** pvalue) {
-    if (inst == NULL || pkey == NULL || pvalue == NULL || *pkey == NULL || *pvalue == NULL)
+int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer_t* value) {
+    if (inst == NULL || key == NULL || value == NULL)
         return -1;
 
-    msg_buffer_t* key = *pkey;
-    msg_buffer_t* value = *pvalue;
-
-    rbtree_node* node = rbtree_search(inst, key);
+    rbtree_node* node = rbtree_search(inst, (msg_buffer_t*)key);
     if (node != inst->nil) {
         return 1; // 已存在
     }
 
-    node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
-    if (node == NULL) {
+    msg_buffer_t* kcopy = kvs_sub_cmd_copy(key->msgs, key->mLength);
+    msg_buffer_t* vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
+    if (kcopy == NULL || vcopy == NULL) {
+        if (kcopy)
+            destory_msg_buffer(kcopy);
+        if (vcopy)
+            destory_msg_buffer(vcopy);
         return -2;
     }
 
-    // 直接托管，避免拷贝
-    node->key = key;
-    node->value = value;
+    node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
+    if (node == NULL) {
+        destory_msg_buffer(kcopy);
+        destory_msg_buffer(vcopy);
+        return -2;
+    }
+
+    node->key = kcopy;
+    node->value = vcopy;
 
     rbtree_insert(inst, node);
-    *pkey = NULL;
-    *pvalue = NULL;
     return 0;
 }
+
 
 msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
     if (!inst || !key)
@@ -542,8 +547,8 @@ int kvs_rbtree_del(kvs_rbtree_t* inst, msg_buffer_t* key) {
     return 0;
 }
 
-int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, msg_buffer_t** pvalue) {
-    if (inst == NULL || key == NULL || pvalue == NULL || *pvalue == NULL)
+int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, const msg_buffer_t* new_value) {
+    if (inst == NULL || key == NULL || new_value == NULL)
         return -1;
     rbtree_node* node = rbtree_search(inst, key);
     if (node == inst->nil) {
@@ -551,9 +556,11 @@ int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, msg_buffer_t** pvalue)
         return 1;
     }
 
+    msg_buffer_t* vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+    if (vcopy == NULL)
+        return -2;
     destory_msg_buffer(node->value);
-    node->value = *pvalue;
-    *pvalue = NULL;
+    node->value = vcopy;
     return 0;
 }
 
