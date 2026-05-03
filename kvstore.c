@@ -3,9 +3,14 @@
 #include "kvs_rdma_sync.h"
 #include "kvstore.h"
 #include <assert.h>
+#include <limits.h>
+#include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
+#if KVS_FULL_PERSISTENCE
+#include <time.h>
+#endif
 #if ENABLE_MMAP_REPLAY
 /* mmap 版本的增量日志重放需要的头文件，仅在启用宏时参与编译 */
 #include <fcntl.h>
@@ -225,6 +230,33 @@ static int kvs_replication_sync_fork(void) {
     return 0;
 }
 
+#if KVS_FULL_PERSISTENCE
+
+long long kvs_wallclock_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
+        return 0;
+    return (long long)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+int kvs_expire_is_passed(long long expire) {
+    if (expire < 0)
+        return 0;
+    if (expire > 0)
+        return kvs_wallclock_ms() >= expire;
+    return 0;
+}
+
+void kvs_free_kv_val(kv_val_t *v) {
+    if (v == NULL)
+        return;
+    if (v->str)
+        destory_msg_buffer(v->str);
+    kvs_free(v);
+}
+
+#endif /* KVS_FULL_PERSISTENCE */
+
 int kvs_strcmp(const msg_buffer_t* a, const msg_buffer_t* b) {
 
     if (a == NULL || b == NULL) {
@@ -286,39 +318,36 @@ msg_buffer_t* kvs_sub_cmd_copy(const char* string, int length) {
 //                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"SYNC", 4}};
+msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"EXIST", 5}, {"SAVE", 4}, {"SETEX", 5},
+                                {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"RSETEX", 5},
+                                {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"HSETEX", 5},
+                                {"SYNC", 4}};
 
 enum {
 
     KVS_CMD_START = 0,
-    // array
+    /* array: SET … SETEX（每结构 6 条命令） */
     KVS_CMD_SET = KVS_CMD_START,
     KVS_CMD_GET,
     KVS_CMD_DEL,
-    KVS_CMD_MOD,
     KVS_CMD_EXIST,
     KVS_CMD_SAVE,
-    // rbtree
+    KVS_CMD_SETEX,
     KVS_CMD_RSET,
     KVS_CMD_RGET,
     KVS_CMD_RDEL,
-    KVS_CMD_RMOD,
     KVS_CMD_REXIST,
     KVS_CMD_RSAVE,
-
-    // hash
+    KVS_CMD_RSETEX,
     KVS_CMD_HSET,
     KVS_CMD_HGET,
     KVS_CMD_HDEL,
-    KVS_CMD_HMOD,
     KVS_CMD_HEXIST,
     KVS_CMD_HSAVE,
+    KVS_CMD_HSETEX,
 
-    // replication
     KVS_CMD_SYNC,
-
     KVS_CMD_COUNT,
-
 };
 
 // const char* response[] = {
@@ -484,7 +513,7 @@ void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
      * cmd_resp 为空或区间无效时跳过拷贝（禁止解引用 NULL）。
      */
     if (g_kvs_config.appendonly && cmd_resp != NULL && cmd_resp->msgs != NULL && cmd_resp->mLength > 0) {
-        if (!kvs_strcmp(&tokens[0], &command_table[0]) || !kvs_strcmp(&tokens[0], &command_table[2]) || !kvs_strcmp(&tokens[0], &command_table[3])) {
+        if (!kvs_strcmp(&tokens[0], &command_table[0]) || !kvs_strcmp(&tokens[0], &command_table[2]) || !kvs_strcmp(&tokens[0], &command_table[5])) {
             cmd_resp_aof = kvs_sub_cmd_copy(cmd_resp->msgs, cmd_resp->mLength);
             if (cmd_resp_aof != NULL) {
                 need_persist = 1;
@@ -498,7 +527,7 @@ void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     if (ret < 0)
         need_persist = 0;
 
-    //如果执行成功且是SET，MOD,DEL这种就直接执行增量持久化
+    //如果执行成功且是 SET / DEL / SETEX 这类写命令就直接执行增量持久化
     if (need_persist && cmd_resp_aof != NULL && g_kvs_config.appendonly) {
         aof_async_submit(cmd_resp_aof);
         cmd_resp_aof = NULL;
@@ -603,6 +632,23 @@ static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
 
 
 
+/* SETEX：tokens[1]=key, tokens[2]=TTL(ms), tokens[3]=value */
+static int kvs_parse_ttl_ms(const msg_buffer_t *tok, int *out_ms) {
+    if (tok == NULL || tok->msgs == NULL || tok->mLength <= 0 || out_ms == NULL)
+        return -1;
+    char buf[64];
+    if (tok->mLength >= (int)sizeof(buf))
+        return -1;
+    memcpy(buf, tok->msgs, (size_t)tok->mLength);
+    buf[tok->mLength] = '\0';
+    char *endp = NULL;
+    long v = strtol(buf, &endp, 10);
+    if (endp == buf || *endp != '\0' || v < 0 || v > INT_MAX)
+        return -1;
+    *out_ms = (int)v;
+    return 0;
+}
+
 /********************************************************************************************************* */
 int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** presponse) {
     /* tokens 指向连续 msg_buffer_t；msgs 可指向复用读缓冲，业务层/存储层在落表时自行深拷贝 */
@@ -617,7 +663,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
         return -1;
 
     int cmd = -1;
-    for (int i = KVS_CMD_SET; i <= KVS_CMD_SAVE; i++) {
+    for (int i = KVS_CMD_SET; i <= KVS_CMD_SETEX; i++) {
 
         if (kvs_strcmp(&tokens[0], &command_table[i]) == 0) {
             /* 根据配置选择命令表偏移，替代 USE_STRUCTURE 宏编译期切换 */
@@ -661,13 +707,11 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 #if ENABLE_ARRAY
         case KVS_CMD_SET:
 
-            ret = kvs_array_set(&global_array, key, value);
+            ret = kvs_array_set(&global_array, key, value, -1);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            } else if (ret == 0) {
-                length = kvs_build_response(presponse, "OK", 2);
             } else {
-                length = kvs_build_response(presponse, "EXIST", 5);
+                length = kvs_build_response(presponse, "OK", 2);
             }
             break;
 
@@ -692,16 +736,24 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             }
             break;
 
-        case KVS_CMD_MOD:
-            ret = kvs_array_mod(&global_array, key, value);
-            if (ret < 0) {
+        case KVS_CMD_SETEX: {
+            if (count < 4 || key == NULL) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            } else if (ret == 0) {
-                length = kvs_build_response(presponse, "OK", 2);
-            } else {
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                break;
             }
+            int ttl_ms = 0;
+            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms) != 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+            msg_buffer_t *val_ex = &tokens[3];
+            ret = kvs_array_set(&global_array, key, val_ex, ttl_ms);
+            if (ret < 0)
+                length = kvs_build_response(presponse, "ERROR", 5);
+            else
+                length = kvs_build_response(presponse, "OK", 2);
             break;
+        }
 
         case KVS_CMD_EXIST:
             /* EXIST：只读比较 key；tokens 片段仍在 recv 缓冲内，由外层 memmove/清零处理 */
@@ -728,15 +780,11 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 #if ENABLE_RBTREE
         case KVS_CMD_RSET:
 
-            ret = kvs_rbtree_set(&global_rbtree, key, value);
+            ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
-            } else if (ret == 0) {
-
-                length = kvs_build_response(presponse, "OK", 2);
-
             } else {
-                length = kvs_build_response(presponse, "EXIST", 5);
+                length = kvs_build_response(presponse, "OK", 2);
             }
             break;
 
@@ -765,16 +813,24 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "DEL NO EXIST", 12);
             break;
 
-        case KVS_CMD_RMOD:
-
-            ret = kvs_rbtree_mod(&global_rbtree, key, value);
+        case KVS_CMD_RSETEX: {
+            if (count < 4 || key == NULL) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+            int ttl_ms_r = 0;
+            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms_r) != 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+            msg_buffer_t *val_rx = &tokens[3];
+            ret = kvs_rbtree_set(&global_rbtree, key, val_rx, ttl_ms_r);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
             else
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                length = kvs_build_response(presponse, "OK", 2);
             break;
+        }
 
         case KVS_CMD_REXIST:
 
@@ -800,13 +856,11 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 #if ENABLE_HASH
         case KVS_CMD_HSET:
   
-            ret = kvs_hash_set(&global_hash, key, value);
+            ret = kvs_hash_set(&global_hash, key, value, -1);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
             else
-                length = kvs_build_response(presponse, "EXIST", 5);
+                length = kvs_build_response(presponse, "OK", 2);
             break;
 
         case KVS_CMD_HGET: {
@@ -836,19 +890,24 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "DEL NO EXIST", 12);
             break;
 
-        case KVS_CMD_HMOD:
-            if (key == NULL || value == NULL) {
+        case KVS_CMD_HSETEX: {
+            if (count < 4 || key == NULL) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
-            ret = kvs_hash_mod(&global_hash, key, value);
+            int ttl_ms_h = 0;
+            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms_h) != 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+            msg_buffer_t *val_hx = &tokens[3];
+            ret = kvs_hash_set(&global_hash, key, val_hx, ttl_ms_h);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
-            else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
             else
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                length = kvs_build_response(presponse, "OK", 2);
             break;
+        }
 
         case KVS_CMD_HEXIST:
             if (key == NULL) {
@@ -1591,16 +1650,16 @@ void load_kv_data() {
         int ret = -1;
         switch (g_kvs_config.data_structure) {
             case KVS_DS_RBTREE:
-                ret = kvs_rbtree_set(&global_rbtree, key, value);
+                ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
                 break;
             case KVS_DS_ARRAY:
-                ret = kvs_array_set(&global_array, key, value);
+                ret = kvs_array_set(&global_array, key, value, -1);
                 break;
             case KVS_DS_HASH:
-                ret = kvs_hash_set(&global_hash, key, value);
+                ret = kvs_hash_set(&global_hash, key, value, -1);
                 break;
             default:
-                ret = kvs_rbtree_set(&global_rbtree, key, value);
+                ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
                 break;
         }
 

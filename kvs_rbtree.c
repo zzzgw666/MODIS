@@ -295,20 +295,17 @@ void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collec
     if (node != T->nil) {
         rbtree_traversal(T, node->left, kvs_collection);
 
-        kvs_pair_t* kvs_pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
-        // printf("key:%s, value:%s\n", node->key, (char*)node->value);
-        // kvs_pair->key = (char*)malloc(sizeof(node->key));
-        // memset(kvs_pair->key,0,sizeof(sizeof(node->key)));
-
-        // kvs_pair->value = (char*)malloc(sizeof(node->value));
-        // memset(kvs_pair->value,0,sizeof(sizeof(node->value)));
-
-        kvs_pair->key = node->key;
-        kvs_pair->value = node->value;
-
-        kvs_pair->next = kvs_collection->table;
-        kvs_collection->table = kvs_pair;
-        kvs_collection->count++;
+        kv_val_t *vo = node->value;
+        if (vo != NULL && vo->str != NULL && !kvs_expire_is_passed(vo->expire)) {
+            kvs_pair_t* kvs_pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
+            if (kvs_pair != NULL) {
+                kvs_pair->key = node->key;
+                kvs_pair->value = node->value;
+                kvs_pair->next = kvs_collection->table;
+                kvs_collection->table = kvs_pair;
+                kvs_collection->count++;
+            }
+        }
         rbtree_traversal(T, node->right, kvs_collection);
     }
 }
@@ -320,7 +317,9 @@ void rbtree_traversal(rbtree* T, rbtree_node* node) {
         rbtree_traversal(T, node->left);
 
 
-        printf("key:%s, value:%s\n", node->key, (char*)node->value);
+        if (node->key && node->key->msgs && node->value && node->value->str && node->value->str->msgs)
+            printf("key:%.*s, value:%.*s\n", node->key->mLength, node->key->msgs,
+                   node->value->str->mLength, node->value->str->msgs);
 
         rbtree_traversal(T, node->right);
     }
@@ -350,22 +349,36 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
         rbtree_node* mini = rbtree_mini(inst, node);
         rbtree_node* cur = rbtree_delete(inst, mini);
         destory_msg_buffer(cur->key);
-        destory_msg_buffer(cur->value);
+        kvs_free_kv_val(cur->value);
         kvs_free(cur);
     }
     kvs_free(inst->nil);
 }
 
 /**
- * @brief RSET：插入键值对；表内保存 kvs_sub_cmd_copy 副本，与 tokens/recv 生命周期无关
+ * @brief SET / SETEX：存在则覆盖 str+expire，否则插入；set_expire -1 永久，>=0 TTL(ms)→绝对到期
  */
-int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer_t* value) {
+int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire) {
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
 
+    long long deadline = -1;
+    if (set_expire >= 0)
+        deadline = kvs_wallclock_ms() + (long long)set_expire;
+
     rbtree_node* node = rbtree_search(inst, (msg_buffer_t*)key);
     if (node != inst->nil) {
-        return 1; // 已存在
+        kv_val_t *vo = node->value;
+        if (vo == NULL)
+            return -1;
+        msg_buffer_t *vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
+        if (vcopy == NULL)
+            return -2;
+        if (vo->str)
+            destory_msg_buffer(vo->str);
+        vo->str = vcopy;
+        vo->expire = deadline;
+        return 0;
     }
 
     msg_buffer_t* kcopy = kvs_sub_cmd_copy(key->msgs, key->mLength);
@@ -378,15 +391,25 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
         return -2;
     }
 
-    node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
-    if (node == NULL) {
+    kv_val_t *val_obj = (kv_val_t*)kvs_malloc(sizeof(kv_val_t));
+    if (val_obj == NULL) {
         destory_msg_buffer(kcopy);
         destory_msg_buffer(vcopy);
         return -2;
     }
+    val_obj->str = vcopy;
+    val_obj->expire = deadline;
+
+    node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
+    if (node == NULL) {
+        destory_msg_buffer(kcopy);
+        destory_msg_buffer(vcopy);
+        kvs_free(val_obj);
+        return -2;
+    }
 
     node->key = kcopy;
-    node->value = vcopy;
+    node->value = val_obj;
 
     rbtree_insert(inst, node);
     return 0;
@@ -404,7 +427,17 @@ msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
         return NULL;
     }
 
-    return node->value;
+    kv_val_t *vo = node->value;
+    if (vo == NULL)
+        return NULL;
+    if (kvs_expire_is_passed(vo->expire)) {
+        rbtree_node* cur = rbtree_delete(inst, node);
+        destory_msg_buffer(cur->key);
+        kvs_free_kv_val(cur->value);
+        kvs_free(cur);
+        return NULL;
+    }
+    return vo->str;
 }
 
 
@@ -421,25 +454,8 @@ int kvs_rbtree_del(kvs_rbtree_t* inst, msg_buffer_t* key) {
 
     rbtree_node* cur = rbtree_delete(inst, node);
     destory_msg_buffer(cur->key);
-    destory_msg_buffer(cur->value);
+    kvs_free_kv_val(cur->value);
     kvs_free(cur);
-    return 0;
-}
-
-int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, const msg_buffer_t* new_value) {
-    if (inst == NULL || key == NULL || new_value == NULL)
-        return -1;
-    rbtree_node* node = rbtree_search(inst, key);
-    if (node == inst->nil) {
-        // 如果没有找到对应的 key
-        return 1;
-    }
-
-    msg_buffer_t* vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
-    if (vcopy == NULL)
-        return -2;
-    destory_msg_buffer(node->value);
-    node->value = vcopy;
     return 0;
 }
 
@@ -449,8 +465,17 @@ int kvs_rbtree_exsit(kvs_rbtree_t* inst, msg_buffer_t* key) {
 
     rbtree_node* node = rbtree_search(inst, key);
     if (node == inst->nil) {
-        // 如果返回的是哨兵节点，说明没有找到
-        return 1; // 1 表示不存在 (Not Found)
+        return 1;
+    }
+    kv_val_t *vo = node->value;
+    if (vo == NULL)
+        return 1;
+    if (kvs_expire_is_passed(vo->expire)) {
+        rbtree_node* cur = rbtree_delete(inst, node);
+        destory_msg_buffer(cur->key);
+        kvs_free_kv_val(cur->value);
+        kvs_free(cur);
+        return 1;
     }
     return 0;
 }
@@ -485,17 +510,21 @@ static int rbtree_snapshot_inorder_write(rbtree* T, rbtree_node* node, FILE* fil
     if (rbtree_snapshot_inorder_write(T, node->left, file) != 0) {
         return -1;
     }
-    if (node->key && node->value && node->key->mLength > 0 && node->value->mLength > 0) {
+    {
+        kv_val_t *vo = node->value;
+        if (node->key && vo != NULL && vo->str != NULL && !kvs_expire_is_passed(vo->expire)
+            && node->key->mLength > 0 && vo->str->mLength > 0) {
 #if ENABLE_IO_URING_FULL_SNAPSHOT
-        (void)file;
-        if (kvs_snapshot_append_one_kv_fp_uring(node->key, node->value) != 0) {
-            return -1;
-        }
+            (void)file;
+            if (kvs_snapshot_append_one_kv_fp_uring(node->key, vo->str) != 0) {
+                return -1;
+            }
 #else
-        if (kvs_snapshot_write_kv_record(file, node->key, node->value) != 0) {
-            return -1;
-        }
+            if (kvs_snapshot_write_kv_record(file, node->key, vo->str) != 0) {
+                return -1;
+            }
 #endif
+        }
     }
     if (rbtree_snapshot_inorder_write(T, node->right, file) != 0) {
         return -1;

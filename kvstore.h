@@ -75,12 +75,27 @@ typedef struct msg_buffer_s{
 	int mLength;
 } msg_buffer_t;
 
+typedef struct kvobj_s {
+    msg_buffer_t* str; // 我的真实数据
+    long long expire;
+} kvobj_t;
+
 /* kv_key_t / kv_val_t：仅用于「持久存在于索引结构里的槽位」成员（见下方 struct）。
  * 协议 token、API 入参、kvs_sub_cmd_copy 返回值等流程中的量一律用 msg_buffer_t*，勿写 kv_*。 */
 typedef msg_buffer_t kv_key_t;
-typedef msg_buffer_t kv_val_t;
+typedef kvobj_t kv_val_t;
+
+
+
 
 void destory_msg_buffer(msg_buffer_t* m);
+
+long long kvs_wallclock_ms(void);
+/* expire < 0 永久，不调系统时间；expire > 0 为绝对到期毫秒时间戳，已过期返回非 0 */
+int kvs_expire_is_passed(long long expire);
+void kvs_free_kv_val(kv_val_t *v);
+
+
 
 typedef struct kvs_pair_s{
     kv_key_t *key;
@@ -136,10 +151,10 @@ typedef struct kvs_array_s{
 int kvs_array_creat(kvs_array_t *inst);
 void kvs_array_destory(kvs_array_t *inst);
 
-int kvs_array_set(kvs_array_t *inst, const msg_buffer_t *key, const msg_buffer_t *value);
+/* set_expire: -1 永久；>=0 为 TTL（毫秒），内部转为绝对到期时间 */
+int kvs_array_set(kvs_array_t *inst, const msg_buffer_t *key, const msg_buffer_t *value, int set_expire);
 msg_buffer_t *kvs_array_get(kvs_array_t *inst, msg_buffer_t *key);
 int kvs_array_del(kvs_array_t *inst, msg_buffer_t *key);
-int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value);
 int kvs_array_exsit(kvs_array_t *inst, msg_buffer_t *key);
 kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
 int kvs_array_write_snapshot_to_file(kvs_array_t* inst, FILE* file);
@@ -174,15 +189,12 @@ int kvs_rbtree_create(kvs_rbtree_t *inst);
 
 void kvs_rbtree_destory(kvs_rbtree_t *inst);
 
-int kvs_rbtree_set(kvs_rbtree_t *inst, const msg_buffer_t *key, const msg_buffer_t *value);
+int kvs_rbtree_set(kvs_rbtree_t *inst, const msg_buffer_t *key, const msg_buffer_t *value, int set_expire);
 
 msg_buffer_t *kvs_rbtree_get(kvs_rbtree_t *inst, msg_buffer_t *key);
 
 
 int kvs_rbtree_del(kvs_rbtree_t *inst, msg_buffer_t *key);
-
-
-int kvs_rbtree_mod(kvs_rbtree_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value);
 
 int kvs_rbtree_exsit(kvs_rbtree_t *inst, msg_buffer_t *key);
 // int kvs_rbtree_load_in_file(rbtree* T);
@@ -217,9 +229,8 @@ typedef struct hashtable_s kvs_hash_t;
 kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash);
 int kvs_hash_write_snapshot_to_file(hashtable_t* hash, FILE* file);
 // int kvs_hash_load_in_file(hashtable_t *hash);
-int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t* value);
+int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire);
 msg_buffer_t *kvs_hash_get(hashtable_t* hash, msg_buffer_t* key);
-int kvs_hash_mod(hashtable_t* hash, msg_buffer_t* key, const msg_buffer_t* new_value);
 int kvs_hash_count(hashtable_t* hash);
 int kvs_hash_del(hashtable_t* hash, msg_buffer_t* key);
 int kvs_hash_exist(hashtable_t* hash, msg_buffer_t* key);
