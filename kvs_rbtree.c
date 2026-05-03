@@ -131,7 +131,6 @@ void rbtree_insert(rbtree* T, rbtree_node* z) {
     while (x != T->nil) {
         y = x;
 
-#if ENABLE_KEY_CHAR
         if (kvs_strcmp(z->key, x->key) < 0) {
             x = x->left;
         } else if (kvs_strcmp(z->key, x->key) > 0) {
@@ -139,27 +138,14 @@ void rbtree_insert(rbtree* T, rbtree_node* z) {
         } else { // Exist
             return;
         }
-#else
 
-        if (z->key < x->key) {
-            x = x->left;
-        } else if (z->key > x->key) {
-            x = x->right;
-        } else { // Exist
-            return;
-        }
-#endif
     }
 
     z->parent = y;
     if (y == T->nil) {
         T->root = z;
 
-#if ENABLE_KEY_CHAR
     } else if (kvs_strcmp(z->key, y->key) < 0) {
-#else
-    } else if (z->key < y->key) {
-#endif
         y->left = z;
     } else {
         y->right = z;
@@ -269,7 +255,6 @@ rbtree_node* rbtree_delete(rbtree* T, rbtree_node* z) {
 
     if (y != z) {
 
-#if ENABLE_KEY_CHAR
         void* tmp = z->key;
         z->key = y->key;
         y->key = tmp;
@@ -277,10 +262,7 @@ rbtree_node* rbtree_delete(rbtree* T, rbtree_node* z) {
         tmp = z->value;
         z->value = y->value;
         y->value = tmp;
-#else
-        z->key = y->key;
-        z->value = y->value;
-#endif
+
     }
 
     if (y->color == BLACK) {
@@ -290,12 +272,10 @@ rbtree_node* rbtree_delete(rbtree* T, rbtree_node* z) {
     return y;
 }
 
-rbtree_node* rbtree_search(rbtree* T, KEY_TYPE key) {
+rbtree_node* rbtree_search(rbtree* T, msg_buffer_t* key) {
 
     rbtree_node* node = T->root;
     while (node != T->nil) {
-
-#if ENABLE_KEY_CHAR
 
         if (kvs_strcmp(key, node->key) < 0) {
             node = node->left;
@@ -304,15 +284,7 @@ rbtree_node* rbtree_search(rbtree* T, KEY_TYPE key) {
         } else {
             return node;
         }
-#else
-        if (key < node->key) {
-            node = node->left;
-        } else if (key > node->key) {
-            node = node->right;
-        } else {
-            return node;
-        }
-#endif
+
     }
     return T->nil;
 }
@@ -341,115 +313,22 @@ void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collec
     }
 }
 
-#elif
+#else
 
 void rbtree_traversal(rbtree* T, rbtree_node* node) {
     if (node != T->nil) {
         rbtree_traversal(T, node->left);
 
-#if ENABLE_KEY_CHAR
+
         printf("key:%s, value:%s\n", node->key, (char*)node->value);
-#else
-        printf("key:%d, color:%d\n", node->key, node->color);
-#endif
+
         rbtree_traversal(T, node->right);
     }
 }
 
 #endif
 
-#if 0
-int main() {
 
-#if ENABLE_KEY_CHAR
-	char* keyArray[10] = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "10"};
-    char* valueArray[10] = {"1aaa", "2aaa", "3aaa", "4aaa", "5aaa", "6aaa", "7aaa", "8aaa", "9aaa", "10aaa"};
-
-    rbtree* T = (rbtree*)malloc(sizeof(rbtree));
-    if (T == NULL) {
-        printf("malloc failed\n");
-        return -1;
-    }
-
-    T->nil = (rbtree_node*)malloc(sizeof(rbtree_node));
-    T->nil->color = BLACK;
-    T->root = T->nil;
-
-    rbtree_node* node = T->nil;
-    int i = 0;
-    for (i = 0; i < 10; i++) {
-        node = (rbtree_node*)malloc(sizeof(rbtree_node));
-
-		node->key = malloc(strlen(keyArray[i]) + 1);
-		memset(node->key, 0, strlen(keyArray[i]) + 1);
-		strcpy(node->key, keyArray[i]);
-		
-
-		node->value = malloc(strlen(valueArray[i]) + 1);
-		memset(node->value, 0, strlen(valueArray[i]) + 1);
-		strcpy(node->value, valueArray[i]);
-
-        rbtree_insert(T, node);
-    }
-
-    rbtree_traversal(T, T->root);
-    printf("----------------------------------------\n");
-
-    for (i = 0; i < 10; i++) {
-
-        rbtree_node* node = rbtree_search(T, keyArray[i]);
-        rbtree_node* cur = rbtree_delete(T, node);
-        free(cur->key);
-        free(cur->value);
-
-        free(cur);
-
-        rbtree_traversal(T, T->root);
-        printf("----------------------------------------\n");
-    }
-
-#else
-
-    int keyArray[20] = {24, 25, 13, 35, 23, 26, 67, 47, 38, 98, 20, 19, 17, 49, 12, 21, 9, 18, 14, 15};
-
-    rbtree* T = (rbtree*)malloc(sizeof(rbtree));
-    if (T == NULL) {
-        printf("malloc failed\n");
-        return -1;
-    }
-
-    T->nil = (rbtree_node*)malloc(sizeof(rbtree_node));
-    T->nil->color = BLACK;
-    T->root = T->nil;
-
-    rbtree_node* node = T->nil;
-    int i = 0;
-    for (i = 0; i < 20; i++) {
-        node = (rbtree_node*)malloc(sizeof(rbtree_node));
-        node->key = keyArray[i];
-        node->value = NULL;
-
-        rbtree_insert(T, node);
-    }
-
-    rbtree_traversal(T, T->root);
-    printf("----------------------------------------\n");
-
-    for (i = 0; i < 20; i++) {
-
-        rbtree_node* node = rbtree_search(T, keyArray[i]);
-        rbtree_node* cur = rbtree_delete(T, node);
-        free(cur);
-
-        rbtree_traversal(T, T->root);
-        printf("----------------------------------------\n");
-    }
-
-#endif
-}
-#endif
-
-typedef struct _rbtree kvs_rbtree_t;
 
 kvs_rbtree_t global_rbtree;
 

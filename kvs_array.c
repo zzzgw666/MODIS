@@ -63,7 +63,7 @@ int kvs_array_set(kvs_array_t* inst, const msg_buffer_t* key, const msg_buffer_t
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
         if (inst->table[i].key != NULL) {
             // 使用 kvs_strcmp 定长比较，避免溢出
-            if (kvs_strcmp(inst->table[i].key, (msg_buffer_t*)key) == 0) {
+            if (kvs_strcmp(inst->table[i].key, key) == 0) {
                 return 1; // 已存在
             }
         }

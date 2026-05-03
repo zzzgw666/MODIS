@@ -225,7 +225,7 @@ static int kvs_replication_sync_fork(void) {
     return 0;
 }
 
-int kvs_strcmp(msg_buffer_t* a, msg_buffer_t* b) {
+int kvs_strcmp(const msg_buffer_t* a, const msg_buffer_t* b) {
 
     if (a == NULL || b == NULL) {
         return -2;
