@@ -196,24 +196,13 @@ int kvs_rbtree_write_snapshot_to_file(rbtree* T, FILE* file);
 
 #if ENABLE_HASH
 
-#define MAX_KEY_LEN	128
-#define MAX_VALUE_LEN	512
 #define MAX_TABLE_SIZE	4194304
-
-#define ENABLE_KEY_POINTER 1
- 
 
 
 typedef struct hashnode_s {
-#if ENABLE_KEY_POINTER
     msg_buffer_t* key;
     msg_buffer_t* value;
-#else
-	char key[MAX_KEY_LEN];
-	char value[MAX_VALUE_LEN];
-#endif
     struct hashnode_s *next;
-	
 } hashnode_t;
 
 

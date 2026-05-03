@@ -34,7 +34,6 @@ static hashnode_t* _create_node(const msg_buffer_t* key, const msg_buffer_t* val
     if (!node)
         return NULL;
 
-#if ENABLE_KEY_POINTER
     if (key == NULL || value == NULL) {
         kvs_free(node);
         return NULL;
@@ -52,13 +51,6 @@ static hashnode_t* _create_node(const msg_buffer_t* key, const msg_buffer_t* val
         kvs_free(node);
         return NULL;
     }
-
-#else
-    (void)key;
-    (void)value;
-    kvs_free(node);
-    return NULL;
-#endif
 
     node->next = NULL;
     return node;
@@ -100,11 +92,10 @@ void kvs_hash_destory(hashtable_t *hash) {
             hashnode_t *tmp = node;
             node = node->next;
 
-#if ENABLE_KEY_POINTER
             // 释放 key 和 value（完全模仿红黑树）
             destory_msg_buffer(tmp->key);
             destory_msg_buffer(tmp->value);
-#endif
+
             kvs_free(tmp);
         }
     }
@@ -197,16 +188,11 @@ int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, const msg_buffer_t *new_v
         return 1; // 不存在
     }
 
-#if ENABLE_KEY_POINTER
     msg_buffer_t* nv = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
     if (nv == NULL)
         return -2;
     destory_msg_buffer(node->value);
     node->value = nv;
-#else
-    (void)node;
-    return -1;
-#endif
 
     return 0;
 }
@@ -231,11 +217,10 @@ int kvs_hash_del(hashtable_t *hash, msg_buffer_t *key) {
         hashnode_t *tmp = head;
         hash->nodes[idx] = head->next;
 
-#if ENABLE_KEY_POINTER
         // 释放 key 和 value（完全模仿红黑树）
         destory_msg_buffer(tmp->key);
         destory_msg_buffer(tmp->value);
-#endif
+
         kvs_free(tmp);
         hash->count--;
         return 0;
@@ -257,11 +242,11 @@ int kvs_hash_del(hashtable_t *hash, msg_buffer_t *key) {
     hashnode_t *tmp = cur->next;
     cur->next = tmp->next;
 
-#if ENABLE_KEY_POINTER
+
     // 释放 key 和 value（完全模仿红黑树）
     destory_msg_buffer(tmp->key);
     destory_msg_buffer(tmp->value);
-#endif
+
     kvs_free(tmp);
     hash->count--;
 
