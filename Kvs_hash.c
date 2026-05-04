@@ -128,21 +128,24 @@ int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t*
     if (set_expire >= 0)
         deadline = kvs_wallclock_ms() + (long long)set_expire;
 
+    hashnode_t **pprev = &hash->nodes[idx];
     hashnode_t *node = hash->nodes[idx];
     while (node != NULL) {
         if (kvs_strcmp(node->key, key) == 0) {
             kv_val_t *vo = node->value;
             if (vo == NULL)
                 return -1;
-            msg_buffer_t *vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
-            if (vcopy == NULL)
-                return -2;
-            if (vo->str)
-                destory_msg_buffer(vo->str);
-            vo->str = vcopy;
-            vo->expire = deadline;
-            return 0;
+            if (kvs_expire_is_passed(vo->expire)) {
+                *pprev = node->next;
+                destory_msg_buffer(node->key);
+                kvs_free_kv_val(vo);
+                kvs_free(node);
+                hash->count--;
+                break;
+            }
+            return 1;
         }
+        pprev = &node->next;
         node = node->next;
     }
 
@@ -156,6 +159,45 @@ int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t*
     hash->count++;
 
     return 0;
+}
+
+int kvs_hash_mod(hashtable_t *hash, msg_buffer_t *key, const msg_buffer_t *new_value) {
+    if (!hash || !key || !new_value)
+        return -1;
+
+    int idx = _hash(key, hash->max_slots);
+    if (idx < 0)
+        return -1;
+
+    hashnode_t **pprev = &hash->nodes[idx];
+    hashnode_t *node = hash->nodes[idx];
+
+    while (node != NULL) {
+        if (kvs_strcmp(node->key, key) == 0) {
+            kv_val_t *vo = node->value;
+            if (vo == NULL)
+                return -1;
+            if (kvs_expire_is_passed(vo->expire)) {
+                *pprev = node->next;
+                destory_msg_buffer(node->key);
+                kvs_free_kv_val(vo);
+                kvs_free(node);
+                hash->count--;
+                return 1;
+            }
+            msg_buffer_t *vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+            if (vcopy == NULL)
+                return -2;
+            if (vo->str)
+                destory_msg_buffer(vo->str);
+            vo->str = vcopy;
+            return 0;
+        }
+        pprev = &node->next;
+        node = node->next;
+    }
+
+    return 1;
 }
 
 // ============================================================================

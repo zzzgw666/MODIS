@@ -55,9 +55,8 @@ void kvs_array_destory(kvs_array_t* inst) {
 
 
 /**
- * @brief SET / SETEX：存在则改值与过期时间，不存在则插入；key/value 仅作读源，表内深拷贝
- * @param set_expire -1 永久；>=0 为 TTL（毫秒），存绝对到期时间戳（毫秒）
- * @return 0: success; <0: error（-2 分配失败）
+ * @brief SET / SETEX：键存在且未过期返回 1（不改数据）；过期则删槽再插入；不存在则插入
+ * @return 0 成功；1 已存在；<0 错误（-2 分配失败）
  */
 int kvs_array_set(kvs_array_t* inst, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire) {
 
@@ -82,14 +81,16 @@ int kvs_array_set(kvs_array_t* inst, const msg_buffer_t* key, const msg_buffer_t
         kv_val_t *vo = inst->table[idx_found].value;
         if (vo == NULL)
             return -1;
-        msg_buffer_t *vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
-        if (vcopy == NULL)
-            return -2;
-        if (vo->str)
-            destory_msg_buffer(vo->str);
-        vo->str = vcopy;
-        vo->expire = deadline;
-        return 0;
+        if (kvs_expire_is_passed(vo->expire)) {
+            destory_msg_buffer(inst->table[idx_found].key);
+            inst->table[idx_found].key = NULL;
+            kvs_free_kv_val(vo);
+            inst->table[idx_found].value = NULL;
+            inst->total--;
+            idx_found = -1;
+        } else {
+            return 1;
+        }
     }
 
     if (inst->total >= KVS_ARRAY_SIZE)
@@ -129,6 +130,44 @@ int kvs_array_set(kvs_array_t* inst, const msg_buffer_t* key, const msg_buffer_t
     destory_msg_buffer(kcopy);
     return -1;
 }
+
+/**
+ * @brief MOD：只替换 str，不改 expire；过期则惰性删除并返回 1（不存在）
+ * @return 0 成功；1 不存在；<0 错误（-2 分配失败）
+ */
+int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value) {
+    if (inst == NULL || key == NULL || new_value == NULL)
+        return -1;
+
+    for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
+        if (inst->table[i].key == NULL)
+            continue;
+        if (kvs_strcmp(inst->table[i].key, key) != 0)
+            continue;
+
+        kv_val_t *vo = inst->table[i].value;
+        if (vo == NULL)
+            return -1;
+        if (kvs_expire_is_passed(vo->expire)) {
+            destory_msg_buffer(inst->table[i].key);
+            inst->table[i].key = NULL;
+            kvs_free_kv_val(vo);
+            inst->table[i].value = NULL;
+            inst->total--;
+            return 1;
+        }
+        msg_buffer_t *vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+        if (vcopy == NULL)
+            return -2;
+        if (vo->str)
+            destory_msg_buffer(vo->str);
+        vo->str = vcopy;
+        return 0;
+    }
+
+    return 1;
+}
+
 /**
  * @brief GET：按 key 查询 value（仅借用返回，不转移所有权）
  * @param key 临时比较参数，不托管；通常来自 tokens，后续由外层统一清理

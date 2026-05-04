@@ -356,7 +356,7 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
 }
 
 /**
- * @brief SET / SETEX：存在则覆盖 str+expire，否则插入；set_expire -1 永久，>=0 TTL(ms)→绝对到期
+ * @brief SET / SETEX：键存在且未过期返回 1；过期删掉再插入；否则插入新结点
  */
 int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire) {
     if (inst == NULL || key == NULL || value == NULL)
@@ -371,14 +371,14 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
         kv_val_t *vo = node->value;
         if (vo == NULL)
             return -1;
-        msg_buffer_t *vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
-        if (vcopy == NULL)
-            return -2;
-        if (vo->str)
-            destory_msg_buffer(vo->str);
-        vo->str = vcopy;
-        vo->expire = deadline;
-        return 0;
+        if (kvs_expire_is_passed(vo->expire)) {
+            rbtree_node* cur = rbtree_delete(inst, node);
+            destory_msg_buffer(cur->key);
+            kvs_free_kv_val(cur->value);
+            kvs_free(cur);
+        } else {
+            return 1;
+        }
     }
 
     msg_buffer_t* kcopy = kvs_sub_cmd_copy(key->msgs, key->mLength);
@@ -415,6 +415,33 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
     return 0;
 }
 
+int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, const msg_buffer_t* new_value) {
+    if (inst == NULL || key == NULL || new_value == NULL)
+        return -1;
+
+    rbtree_node* node = rbtree_search(inst, key);
+    if (node == inst->nil)
+        return 1;
+
+    kv_val_t *vo = node->value;
+    if (vo == NULL)
+        return -1;
+    if (kvs_expire_is_passed(vo->expire)) {
+        rbtree_node* cur = rbtree_delete(inst, node);
+        destory_msg_buffer(cur->key);
+        kvs_free_kv_val(cur->value);
+        kvs_free(cur);
+        return 1;
+    }
+
+    msg_buffer_t* vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+    if (vcopy == NULL)
+        return -2;
+    if (vo->str)
+        destory_msg_buffer(vo->str);
+    vo->str = vcopy;
+    return 0;
+}
 
 msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
     if (!inst || !key)
