@@ -635,8 +635,8 @@ static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
 
 
 
-/* SETEX：tokens[1]=key, tokens[2]=TTL(ms), tokens[3]=value */
-static int kvs_parse_ttl_ms(const msg_buffer_t *tok, int *out_ms) {
+/* SETEX / RSETEX / HSETEX：tokens[1]=key, tokens[2]=TTL（秒，与 Redis SETEX 一致）, tokens[3]=value */
+static int kvs_parse_setex_ttl_seconds(const msg_buffer_t *tok, int *out_ms) {
     if (tok == NULL || tok->msgs == NULL || tok->mLength <= 0 || out_ms == NULL)
         return -1;
     char buf[64];
@@ -645,10 +645,14 @@ static int kvs_parse_ttl_ms(const msg_buffer_t *tok, int *out_ms) {
     memcpy(buf, tok->msgs, (size_t)tok->mLength);
     buf[tok->mLength] = '\0';
     char *endp = NULL;
-    long v = strtol(buf, &endp, 10);
-    if (endp == buf || *endp != '\0' || v < 0 || v > INT_MAX)
+    long long sec = strtoll(buf, &endp, 10);
+    if (endp == buf || *endp != '\0' || sec < 0)
         return -1;
-    *out_ms = (int)v;
+    /* 乘 1000 后须仍能放入 int，供 kvs_*_set 的 set_expire 使用 */
+    const long long max_sec = (long long)INT_MAX / 1000LL;
+    if (sec > max_sec)
+        return -1;
+    *out_ms = (int)(sec * 1000LL);
     return 0;
 }
 
@@ -758,7 +762,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 break;
             }
             int ttl_ms = 0;
-            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms) != 0) {
+            if (kvs_parse_setex_ttl_seconds(&tokens[2], &ttl_ms) != 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
@@ -849,7 +853,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 break;
             }
             int ttl_ms_r = 0;
-            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms_r) != 0) {
+            if (kvs_parse_setex_ttl_seconds(&tokens[2], &ttl_ms_r) != 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
@@ -944,7 +948,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 break;
             }
             int ttl_ms_h = 0;
-            if (kvs_parse_ttl_ms(&tokens[2], &ttl_ms_h) != 0) {
+            if (kvs_parse_setex_ttl_seconds(&tokens[2], &ttl_ms_h) != 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
