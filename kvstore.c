@@ -102,6 +102,7 @@ void destory_msg_buffer(msg_buffer_t* m) {
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
 
+#include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -1130,6 +1131,10 @@ static void* aof_writer_thread(void* arg) {
             (void)aof_io_uring_submit(m->msgs, (size_t)m->mLength);
 #else
             fwrite(m->msgs, 1, (size_t)m->mLength, fp);
+            /* 全缓冲 FILE*：不 fflush 则数据停在用户态缓冲，其它进程/编辑器打开文件仍为空 */
+            if (fflush(fp) != 0) {
+                KVS_LOGW_ERRNO("AOF", "AOF 异步 fflush 失败");
+            }
 #endif
         }
         destory_msg_buffer(m);
@@ -1203,6 +1208,22 @@ static void aof_async_submit(msg_buffer_t* m) {
     aof_q_enqueue(m);
 }
 
+/* fclose/fflush 之后调用：把已进入内核的文件数据刷到磁盘 */
+static void kvs_fsync_file(const char* path) {
+    if (path == NULL || path[0] == '\0') {
+        return;
+    }
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        KVS_LOGW_ERRNO("AOF", "AOF 刷盘 open 失败");
+        return;
+    }
+    if (fsync(fd) != 0) {
+        KVS_LOGW_ERRNO("AOF", "AOF fsync 失败");
+    }
+    close(fd);
+}
+
 void flush_buffer_to_file(msg_buffer_t* msg) {
     if (msg == NULL || msg->msgs == NULL || msg->mLength <= 0) {
         return;
@@ -1218,26 +1239,10 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
         return;
     }
 
-    // fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
-
     size_t n = fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
-    // if (n != (size_t)msg->mLength) {
-    //     KVS_LOGW_ERRNO("AOF", "AOF fwrite 写入不完整");
-    //     fclose(file);
-    //     return;
-    // }
-
-    // if (fflush(file) != 0) {
-    //     KVS_LOGW_ERRNO("AOF", "AOF fflush 失败");
-    //     fclose(file);
-    //     return;
-    // }
-    // if (fsync(fileno(file)) != 0) {
-    //     KVS_LOGW_ERRNO("AOF", "AOF fsync 失败");
-    //     fclose(file);
-    //     return;
-    // }
+    (void)n;
     fclose(file);
+    // kvs_fsync_file(g_kvs_config.log_file);
 #endif
 }
 
