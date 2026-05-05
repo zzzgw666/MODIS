@@ -311,6 +311,8 @@ int load_and_replay_commands();
 void *kvs_malloc(size_t size);
 void kvs_free(void* ptr);
 int kvs_strcmp(const msg_buffer_t *a, const msg_buffer_t *b);
+/* 与 kvs_strcmp 规则相同，字节不区分大小写（仅用于命令名） */
+int kvs_strcasecmp(const msg_buffer_t *a, const msg_buffer_t *b);
 msg_buffer_t* kvs_sub_cmd_copy(const char* string, int length);
 
 int get_sub_string_totalLength(char* string_head);

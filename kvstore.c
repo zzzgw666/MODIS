@@ -5,6 +5,7 @@
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <strings.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -288,6 +289,24 @@ int kvs_strcmp(const msg_buffer_t* a, const msg_buffer_t* b) {
     return res;
 }
 
+int kvs_strcasecmp(const msg_buffer_t *a, const msg_buffer_t *b) {
+    if (a == NULL || b == NULL || a->msgs == NULL || b->msgs == NULL)
+        return -2;
+    int lengtha = a->mLength;
+    int lengthb = b->mLength;
+    size_t len_a = (lengtha < 0) ? 0 : (size_t)lengtha;
+    size_t len_b = (lengthb < 0) ? 0 : (size_t)lengthb;
+    size_t compare_len = (len_a <= len_b) ? len_a : len_b;
+    int res = strncasecmp(a->msgs, b->msgs, compare_len);
+    if (res != 0)
+        return res;
+    if (lengtha < lengthb)
+        return -1;
+    if (lengtha > lengthb)
+        return 1;
+    return 0;
+}
+
 msg_buffer_t* kvs_sub_cmd_copy(const char* string, int length) {
     if (string == NULL) {
         return NULL;
@@ -516,7 +535,7 @@ void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
      * cmd_resp 为空或区间无效时跳过拷贝（禁止解引用 NULL）。
      */
     if (g_kvs_config.appendonly && cmd_resp != NULL && cmd_resp->msgs != NULL && cmd_resp->mLength > 0) {
-        if (!kvs_strcmp(&tokens[0], &command_table[0]) || !kvs_strcmp(&tokens[0], &command_table[2]) || !kvs_strcmp(&tokens[0], &command_table[3]) || !kvs_strcmp(&tokens[0], &command_table[6])) {
+        if (!kvs_strcasecmp(&tokens[0], &command_table[0]) || !kvs_strcasecmp(&tokens[0], &command_table[2]) || !kvs_strcasecmp(&tokens[0], &command_table[3]) || !kvs_strcasecmp(&tokens[0], &command_table[6])) {
             cmd_resp_aof = kvs_sub_cmd_copy(cmd_resp->msgs, cmd_resp->mLength);
             if (cmd_resp_aof != NULL) {
                 need_persist = 1;
@@ -672,7 +691,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     int cmd = -1;
     for (int i = KVS_CMD_SET; i <= KVS_CMD_SETEX; i++) {
 
-        if (kvs_strcmp(&tokens[0], &command_table[i]) == 0) {
+        if (kvs_strcasecmp(&tokens[0], &command_table[i]) == 0) {
             /* 根据配置选择命令表偏移，替代 USE_STRUCTURE 宏编译期切换 */
             int offset = 0;
             switch (g_kvs_config.data_structure) {
@@ -695,7 +714,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     }
 
     /* 全局命令（不依赖数据结构，固定索引匹配） */
-    if (cmd == -1 && kvs_strcmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
+    if (cmd == -1 && kvs_strcasecmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
         cmd = KVS_CMD_SYNC;
     }
 

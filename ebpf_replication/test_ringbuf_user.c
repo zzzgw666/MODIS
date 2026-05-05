@@ -19,7 +19,7 @@
 #define OUTPUT_FILENAME "recv_data.txt"  // 只往这个文件里写
 
 /* eBPF replication：作为从机客户端，把抓到的内容同步发给从机 */
-#define ENABLE_SYNC_FORWARD 1
+#define ENABLE_SYNC_FORWARD 0
 #define SYNC_SLAVE_IP   "192.168.150.148"
 #define SYNC_SLAVE_PORT 2000
 
@@ -119,7 +119,7 @@ static int handle_event(void *ctx, void *data, size_t data_sz) {
         return 0;
     }
     
-    // printf("%*s", (int)e->ret, e->data);
+    printf("%*s", (int)e->ret, e->data);
 
 #if ENABLE_SYNC_FORWARD
     /* 先打印，再尝试连接/发送，保证 stdout 输出顺序不被网络逻辑打乱 */
