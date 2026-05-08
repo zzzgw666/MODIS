@@ -302,6 +302,25 @@ int kvs_fp_uring_end(void);
 
 void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** presponse, msg_buffer_t* cmd_resp);
 int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len);
+
+/* ============== Redis 标准回复字面量（RESP2） ==============
+ * 用于把固定的简单字符串/空 bulk/空数组直接拷给客户端。
+ * 配合下方 kvs_build_response_const + KVS_REPLY_CONST 使用，
+ * 不走 kvs_build_resp_subString 包装，避免无谓的 $len\r\n...\r\n 计算。
+ */
+#define REDIS_REPLY_OK          "+OK\r\n"
+#define REDIS_REPLY_PONG        "+PONG\r\n"
+#define REDIS_REPLY_NIL         "$-1\r\n"
+#define REDIS_REPLY_EMPTY_ARRAY "*0\r\n"
+
+/* 直接把已经符合 RESP 协议的字面量原样拷贝到 *response_ptr，
+ * 不做任何包装。返回写入字节数（即 literal_len），失败返回 -1。 */
+int kvs_build_response_const(msg_buffer_t** response_ptr, const char* literal, int literal_len);
+
+/* 调用方便宏：编译期算长度，杜绝传错长度。
+ * 用法：length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK); */
+#define KVS_REPLY_CONST(presp, lit) \
+    kvs_build_response_const((presp), (lit), (int)(sizeof(lit) - 1))
 int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** response);
 void flush_buffer_to_file(msg_buffer_t *msg_buffer);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);

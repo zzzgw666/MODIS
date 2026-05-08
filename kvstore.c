@@ -569,30 +569,39 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
         return 0;
     }
 
-    /* 临时：成功串「OK」用 RESP 简单字符串 +OK\r\n，与 Redis 一致、略省字节 */
-    if (content_len == 2 && content[0] == 'O' && content[1] == 'K') {
-        static const char ok_line[] = "+OK\r\n";
-        const int ok_len = (int)(sizeof(ok_line) - 1);
-        msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
-        if (out == NULL)
-            return -1;
-        out->msgs = (char*)kvs_malloc((size_t)ok_len + 1);
-        if (out->msgs == NULL) {
-            kvs_free(out);
-            return -1;
-        }
-        memcpy(out->msgs, ok_line, (size_t)ok_len + 1);
-        out->mLength = ok_len;
-        *response_ptr = out;
-        return ok_len;
-    }
-
     *response_ptr = kvs_build_resp_subString(content, content_len);
     if (*response_ptr == NULL) {
         return -1;
     }
 
     return (*response_ptr)->mLength;
+}
+
+/*
+ * 直接拷贝 RESP 字面量（如 "+OK\r\n"、"$-1\r\n"）到 *response_ptr，
+ * 不再走 kvs_build_resp_subString 的 $len\r\n... 包装。
+ * 注意：literal 必须本身就是合法 RESP 协议片段，调用方负责传入正确的字面量。
+ */
+int kvs_build_response_const(msg_buffer_t** response_ptr, const char* literal, int literal_len) {
+    if (response_ptr == NULL || literal == NULL || literal_len <= 0) {
+        return 0;
+    }
+
+    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    if (out == NULL) {
+        return -1;
+    }
+    out->msgs = (char*)kvs_malloc((size_t)literal_len + 1);
+    if (out->msgs == NULL) {
+        kvs_free(out);
+        return -1;
+    }
+    memcpy(out->msgs, literal, (size_t)literal_len);
+    out->msgs[literal_len] = '\0';
+    out->mLength = literal_len;
+
+    *response_ptr = out;
+    return literal_len;
 }
 // int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
 
@@ -738,7 +747,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             } else {
                 length = kvs_build_response(presponse, "EXIST", 5);
             }
@@ -747,7 +756,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
         case KVS_CMD_GET: {
             msg_buffer_t* result = kvs_array_get(&global_array, key);
             if (result == NULL) {
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             } else {
                 length = kvs_build_response(presponse, result->msgs, result->mLength);
             }
@@ -770,7 +779,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             } else {
                 length = kvs_build_response(presponse, "NO EXIST", 8);
             }
@@ -791,7 +800,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "EXIST", 5);
             break;
@@ -826,7 +835,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             } else {
                 length = kvs_build_response(presponse, "EXIST", 5);
             }
@@ -836,7 +845,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 
             msg_buffer_t* result = kvs_rbtree_get(&global_rbtree, key);
             if (result == NULL) {
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             } else {
 
                 length = kvs_build_response(presponse, result->msgs, result->mLength);
@@ -862,7 +871,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "NO EXIST", 8);
             break;
@@ -882,7 +891,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "EXIST", 5);
             break;
@@ -916,7 +925,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "EXIST", 5);
             break;
@@ -928,7 +937,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             }
             msg_buffer_t* result = kvs_hash_get(&global_hash, key);
             if (result == NULL)
-                length = kvs_build_response(presponse, "NO EXIST", 8);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             else
                 length = kvs_build_response(presponse, result->msgs, result->mLength);
             break;
@@ -957,7 +966,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "NO EXIST", 8);
             break;
@@ -977,7 +986,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
-                length = kvs_build_response(presponse, "OK", 2);
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
             else
                 length = kvs_build_response(presponse, "EXIST", 5);
             break;
