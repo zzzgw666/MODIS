@@ -1,5 +1,6 @@
 
 
+#include "kvs_alloc.h"
 #include "kvstore.h"
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,11 +1,9 @@
+#include "kvs_alloc.h"
 #include "kvs_str.h"
 
 #include <stddef.h>
 #include <string.h>
 #include <strings.h>
-
-extern void *kvs_malloc(size_t size);
-extern void kvs_free(void *ptr);
 
 kvs_str_t *kvs_str_new_copy(const char *string, int length)
 {

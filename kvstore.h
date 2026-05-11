@@ -318,9 +318,6 @@ int kvs_protocol_incremental_persistence(char* msg, int length, char** response)
 int kvs_protocol_batch_wrapper(char* msg, int *length, char** response);
 int load_and_replay_commands();
 
-void *kvs_malloc(size_t size);
-void kvs_free(void* ptr);
-
 int get_sub_string_totalLength(char* string_head);
 int get_sub_cmd(char** sub_cmd_head, int* sub_cmd_length);
 int get_cmd_subString_count(char** cmd_head);

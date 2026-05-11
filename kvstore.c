@@ -1,4 +1,5 @@
 // #include "server.h"
+#include "kvs_alloc.h"
 #include "kvs_log.h"
 #include "kvs_rdma_sync.h"
 #include "kvstore.h"
@@ -43,53 +44,6 @@ extern kvs_hash_t global_hash;
  * response: need to send
  * @return length of response
  */
-static mp_pool_t g_kvs_pool;
-static int g_kvs_pool_inited = 0;
-
-/* 懒初始化一次内存池 */
-static void kvs_pool_init_once(void) {
-    if (!g_kvs_pool_inited) {
-        /* 例如 4096 一页，你也可以根据项目需要调 */
-        int ret = mp_create(&g_kvs_pool, MP_MAX_ALLOC_FROM_POOL);
-        if (ret != 0) {
-            /* 这里你可以选择直接 fallback 到 malloc，或者直接报错退出 */
-            KVS_LOGW("mem-pool", "mp_create for kvs failed, fallback to malloc");
-            g_kvs_pool_inited = -1; // 标记失败
-            return;
-        }
-        g_kvs_pool_inited = 1;
-    }
-}
-
-void* kvs_malloc(size_t size) {
-    /* 内存池开关改为运行时配置 mem-pool（替代 ENABLE_MEM_POOL 宏）。 */
-    if (!g_kvs_config.mem_pool) {
-        return malloc(size);
-    }
-
-    kvs_pool_init_once();
-
-    /* 如果内存池创建失败，就退回到系统 malloc */
-    if (g_kvs_pool_inited != 1) {
-        return malloc(size);
-    }
-    return mp_calloc(&g_kvs_pool, size);
-}
-
-void kvs_free(void* ptr) {
-
-    if (ptr == NULL)
-        return;
-
-    /* 内存池开关改为运行时配置 mem-pool（替代 ENABLE_MEM_POOL 宏）。 */
-    if (!g_kvs_config.mem_pool) {
-        free(ptr);
-        return;
-    }
-
-    mp_free_large(&g_kvs_pool, ptr);
-}
-
 #include <string.h>
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);

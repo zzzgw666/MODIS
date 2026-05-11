@@ -6,6 +6,7 @@
  *  - ENABLE_IO_URING_FULL_SNAPSHOT：全量快照写盘（kvs_fp_*，独立 ring）
  */
 
+#include "kvs_alloc.h"
 #include "kvstore.h"
 
 #if ENABLE_IO_URING_FULL_SNAPSHOT || ENABLE_IO_URING_AOF

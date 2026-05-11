@@ -1,4 +1,5 @@
 #include "server.h"
+#include "kvs_alloc.h"
 
 /* 主机侧记录：与从机的 TCP 长连接 fd（由 accept_cb 识别从机 IP 后赋值） */
 int g_replica_slave_fd = -1;
