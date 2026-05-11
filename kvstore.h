@@ -69,22 +69,11 @@ extern int ntyco_start(unsigned short port);
 
 #if KVS_FULL_PERSISTENCE
 
-#include "kvs_str.h"
-
-typedef struct kvobj_s {
-    kvs_str_t* str; // 我的真实数据
-    long long expire;
-} kvobj_t;
-
-/* kv_key_t / kv_val_t：仅用于「持久存在于索引结构里的槽位」成员（见下方 struct）。
- * 协议 token、API 入参、kvs_str_new_copy 返回值等流程中的量一律用 kvs_str_t*，勿写 kv_*。 */
-typedef kvs_str_t kv_key_t;
-typedef kvobj_t kv_val_t;
+#include "kvobj.h"
 
 long long kvs_wallclock_ms(void);
 /* expire < 0 永久，不调系统时间；expire > 0 为绝对到期毫秒时间戳，已过期返回非 0 */
 int kvs_expire_is_passed(long long expire);
-void kvs_free_kv_val(kv_val_t *v);
 
 
 

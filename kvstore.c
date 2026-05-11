@@ -195,14 +195,6 @@ int kvs_expire_is_passed(long long expire) {
     return 0;
 }
 
-void kvs_free_kv_val(kv_val_t *v) {
-    if (v == NULL)
-        return;
-    if (v->str)
-        kvs_str_free(v->str);
-    kvs_free(v);
-}
-
 #endif /* KVS_FULL_PERSISTENCE */
 
 // const char* command[] = {"SET",  "GET",  "DEL",  "MOD",  "EXIST",  "SAVE",
