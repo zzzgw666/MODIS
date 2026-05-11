@@ -299,13 +299,11 @@ void rbtree_traversal(rbtree* T, rbtree_node* node, kvs_collection_t* kvs_collec
         kv_val_t *vo = node->value;
         if (vo != NULL && vo->str != NULL && !kvs_expire_is_passed(vo->expire)) {
             kvs_pair_t* kvs_pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
-            if (kvs_pair != NULL) {
-                kvs_pair->key = node->key;
-                kvs_pair->value = node->value;
-                kvs_pair->next = kvs_collection->table;
-                kvs_collection->table = kvs_pair;
-                kvs_collection->count++;
-            }
+            kvs_pair->key = node->key;
+            kvs_pair->value = node->value;
+            kvs_pair->next = kvs_collection->table;
+            kvs_collection->table = kvs_pair;
+            kvs_collection->count++;
         }
         rbtree_traversal(T, node->right, kvs_collection);
     }
@@ -358,6 +356,7 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
 
 /**
  * @brief SET / SETEX：键存在且未过期返回 1；过期删掉再插入；否则插入新结点
+ * @return 0 成功；1 已存在；-1 参数/内部错误；-2 键或值字符串拷贝无效
  */
 int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
     if (inst == NULL || key == NULL || value == NULL)
@@ -383,32 +382,15 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* va
     }
 
     kvs_str_t* kcopy = kvs_str_new_copy(key->buf, key->len);
-    kvs_str_t* vcopy = kvs_str_new_copy(value->buf, value->len);
-    if (kcopy == NULL || vcopy == NULL) {
-        if (kcopy)
-            kvs_str_free(kcopy);
-        if (vcopy)
-            kvs_str_free(vcopy);
+    if (kcopy == NULL)
         return -2;
-    }
-
-    kv_val_t *val_obj = (kv_val_t*)kvs_malloc(sizeof(kv_val_t));
+    kv_val_t *val_obj = kvobj_new_copy(value->buf, value->len, deadline);
     if (val_obj == NULL) {
         kvs_str_free(kcopy);
-        kvs_str_free(vcopy);
         return -2;
     }
-    val_obj->str = vcopy;
-    val_obj->expire = deadline;
 
     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
-    if (node == NULL) {
-        kvs_str_free(kcopy);
-        kvs_str_free(vcopy);
-        kvs_free(val_obj);
-        return -2;
-    }
-
     node->key = kcopy;
     node->value = val_obj;
 
@@ -516,9 +498,6 @@ kvs_collection_t* kvs_rbtree_collect_data(rbtree* T) {
     }
 
     kvs_collection_t* collection = (kvs_collection_t*)kvs_malloc(sizeof(kvs_collection_t));
-    if (collection == NULL) {
-        return NULL;
-    }
     memset(collection, 0, sizeof(kvs_collection_t));
 
     rbtree_traversal(T, T->root, collection);

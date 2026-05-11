@@ -100,16 +100,8 @@ int kvs_fp_uring_submit_append(const char* data, size_t len) {
         return -1;
 
     kvs_fp_write_req_t* req = (kvs_fp_write_req_t*)kvs_malloc(sizeof(kvs_fp_write_req_t));
-    if (!req) {
-        fprintf(stderr, "[kvs_fp_uring] kvs_malloc req failed\n");
-        return -1;
-    }
     memset(req, 0, sizeof(kvs_fp_write_req_t));
     req->buf = (char*)kvs_malloc(len);
-    if (!req->buf) {
-        kvs_free(req);
-        return -1;
-    }
     memcpy(req->buf, data, len);
     req->len = len;
 
@@ -283,18 +275,9 @@ int aof_io_uring_submit(const char* cmd, size_t len) {
     }
 
     aof_write_req_t* req = (aof_write_req_t*)kvs_malloc(sizeof(aof_write_req_t));
-    if (!req) {
-        fprintf(stderr, "[io_uring_aof] kvs_malloc req failed, skip async AOF\n");
-        return -1;
-    }
     memset(req, 0, sizeof(aof_write_req_t));
 
     req->buf = (char*)kvs_malloc(len);
-    if (!req->buf) {
-        fprintf(stderr, "[io_uring_aof] kvs_malloc buf failed, skip async AOF\n");
-        kvs_free(req);
-        return -1;
-    }
     req->len = len;
 
     memcpy(req->buf, cmd, len);

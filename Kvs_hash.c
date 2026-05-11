@@ -29,35 +29,23 @@ static int _hash(kvs_str_t* key, int size) {
 
 /* 新建链表节点：value 为 kv_val_t（str + expire） */
 static hashnode_t* _hash_create_entry(const kvs_str_t* key, const kvs_str_t* value, long long expire_deadline) {
-    hashnode_t* node = (hashnode_t*)kvs_malloc(sizeof(hashnode_t));
-    if (!node)
+    if (key == NULL || value == NULL)
         return NULL;
 
-    if (key == NULL || value == NULL) {
-        kvs_free(node);
-        return NULL;
-    }
+    hashnode_t* node = (hashnode_t*)kvs_malloc(sizeof(hashnode_t));
 
     kvs_str_t* kcopy = kvs_str_new_copy(key->buf, key->len);
-    kvs_str_t* vcopy = kvs_str_new_copy(value->buf, value->len);
-    if (kcopy == NULL || vcopy == NULL) {
-        if (kcopy)
-            kvs_str_free(kcopy);
-        if (vcopy)
-            kvs_str_free(vcopy);
+    if (kcopy == NULL) {
         kvs_free(node);
         return NULL;
     }
 
-    kv_val_t *vo = (kv_val_t*)kvs_malloc(sizeof(kv_val_t));
+    kv_val_t *vo = kvobj_new_copy(value->buf, value->len, expire_deadline);
     if (vo == NULL) {
         kvs_str_free(kcopy);
-        kvs_str_free(vcopy);
         kvs_free(node);
         return NULL;
     }
-    vo->str = vcopy;
-    vo->expire = expire_deadline;
 
     node->key = kcopy;
     node->value = vo;
@@ -73,8 +61,6 @@ int kvs_hash_create(hashtable_t *hash) {
         return -1;
 
     hash->nodes = (hashnode_t**)kvs_malloc(sizeof(hashnode_t*) * MAX_TABLE_SIZE);
-    if (!hash->nodes)
-        return -1;
 
     // 初始化所有槽位为 NULL
     for (int i = 0; i < MAX_TABLE_SIZE; i++) {
@@ -343,9 +329,6 @@ kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash) {
     }
 
     kvs_collection_t* collection = (kvs_collection_t*)kvs_malloc(sizeof(kvs_collection_t));
-    if (collection == NULL) {
-        return NULL;
-    }
     memset(collection, 0, sizeof(kvs_collection_t));
 
     for (int i = 0; i < hash->max_slots; i++) {
@@ -355,17 +338,6 @@ kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash) {
             kv_val_t *vo = node->value;
             if (vo != NULL && vo->str != NULL && !kvs_expire_is_passed(vo->expire)) {
                 kvs_pair_t *pair = (kvs_pair_t *)kvs_malloc(sizeof(kvs_pair_t));
-                if (pair == NULL) {
-                    kvs_pair_t *cleanup = collection->table;
-                    while (cleanup != NULL) {
-                        kvs_pair_t *temp = cleanup;
-                        cleanup = cleanup->next;
-                        kvs_free(temp);
-                    }
-                    kvs_free(collection);
-                    return NULL;
-                }
-
                 pair->key = node->key;
                 pair->value = node->value;
                 pair->next = collection->table;

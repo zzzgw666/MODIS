@@ -13,15 +13,7 @@ kvs_str_t *kvs_str_new_copy(const char *string, int length)
 		return NULL;
 
 	kvs_str_t *res = (kvs_str_t *)kvs_malloc(sizeof(kvs_str_t));
-	if (!res)
-		return NULL;
-
 	res->buf = (char *)kvs_malloc((size_t)length);
-	if (!res->buf) {
-		kvs_free(res);
-		return NULL;
-	}
-
 	res->len = length;
 	strncpy(res->buf, string, (size_t)length);
 	return res;

@@ -16,10 +16,7 @@ int kvs_array_creat(kvs_array_t *inst) {
     }
     
     inst->table = kvs_malloc(KVS_ARRAY_SIZE * sizeof(kvs_array_item_t));
-    if (!inst->table) {
-        return -1;
-    }
-    
+
     // 初始化所有槽位为 NULL
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
         inst->table[i].key = NULL;
@@ -57,7 +54,7 @@ void kvs_array_destory(kvs_array_t* inst) {
 
 /**
  * @brief SET / SETEX：键存在且未过期返回 1（不改数据）；过期则删槽再插入；不存在则插入
- * @return 0 成功；1 已存在；<0 错误（-2 分配失败）
+ * @return 0 成功；1 已存在；<0 错误（-2 键/值字符串拷贝无效）
  */
 int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
 
@@ -98,25 +95,13 @@ int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* valu
         return -1;
 
     kvs_str_t* kcopy = kvs_str_new_copy(key->buf, key->len);
-    kvs_str_t* vcopy = kvs_str_new_copy(value->buf, value->len);
-
-    if (kcopy == NULL || vcopy == NULL) {
-        if (kcopy)
-            kvs_str_free(kcopy);
-        if (vcopy)
-            kvs_str_free(vcopy);
+    if (kcopy == NULL)
         return -2;
-    }
-
-    kv_val_t* value_obj = (kv_val_t*)kvs_malloc(sizeof(kv_val_t));
+    kv_val_t* value_obj = kvobj_new_copy(value->buf, value->len, deadline);
     if (value_obj == NULL) {
         kvs_str_free(kcopy);
-        kvs_str_free(vcopy);
         return -2;
     }
-    
-    value_obj->str = vcopy;
-    value_obj->expire = deadline;
 
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
         if (inst->table[i].key == NULL) {
@@ -134,7 +119,7 @@ int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* valu
 
 /**
  * @brief MOD：只替换 str，不改 expire；过期则惰性删除并返回 1（不存在）
- * @return 0 成功；1 不存在；<0 错误（-2 分配失败）
+ * @return 0 成功；1 不存在；<0 错误（-2 新值字符串拷贝无效）
  */
 int kvs_array_mod(kvs_array_t *inst, kvs_str_t *key, const kvs_str_t *new_value) {
     if (inst == NULL || key == NULL || new_value == NULL)
@@ -279,9 +264,6 @@ kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst) {
     }
 
     kvs_collection_t* collection = (kvs_collection_t*)kvs_malloc(sizeof(kvs_collection_t));
-    if (collection == NULL) {
-        return NULL;
-    }
     memset(collection, 0, sizeof(kvs_collection_t));
 
     for (int i = 0; i < KVS_ARRAY_SIZE; i++) {
@@ -294,17 +276,6 @@ kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst) {
         }
 
         kvs_pair_t* pair = (kvs_pair_t*)kvs_malloc(sizeof(kvs_pair_t));
-        if (pair == NULL) {
-            kvs_pair_t* cleanup = collection->table;
-            while (cleanup != NULL) {
-                kvs_pair_t* temp = cleanup;
-                cleanup = cleanup->next;
-                kvs_free(temp);
-            }
-            kvs_free(collection);
-            return NULL;
-        }
-
         pair->key = inst->table[i].key;
         pair->value = inst->table[i].value;
         pair->next = collection->table;

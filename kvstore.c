@@ -274,14 +274,7 @@ static kvs_str_t* kvs_build_resp_subString(char* content, int content_len) {
     int total = 1 + lenlen + 2 + content_len + 2; // $<len>\r\n<content>\r\n
 
     kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-    if (out == NULL) {
-        return NULL;
-    }
     out->buf = (char*)kvs_malloc((size_t)total + 1);
-    if (out->buf == NULL) {
-        kvs_free(out);
-        return NULL;
-    }
 
     int off = 0;
     out->buf[off++] = '$';
@@ -345,14 +338,7 @@ kvs_str_t* kvs_build_resp_cmd(kvs_str_t* tokens, int count) {
     }
 
     kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-    if (out == NULL) {
-        return NULL;
-    }
     out->buf = (char*)kvs_malloc(total + 1);
-    if (out->buf == NULL) {
-        kvs_free(out);
-        return NULL;
-    }
     out->len = (int)total;
 
     size_t off = 0;
@@ -451,14 +437,7 @@ int kvs_build_response_const(kvs_str_t** response_ptr, const char* literal, int 
     }
 
     kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-    if (out == NULL) {
-        return -1;
-    }
     out->buf = (char*)kvs_malloc((size_t)literal_len + 1);
-    if (out->buf == NULL) {
-        kvs_free(out);
-        return -1;
-    }
     memcpy(out->buf, literal, (size_t)literal_len);
     out->buf[literal_len] = '\0';
     out->len = literal_len;
@@ -509,12 +488,7 @@ static int kvs_build_resp3_hello(kvs_str_t** response_ptr) {
 
     const int len = (int)(sizeof(hello_map) - 1);
     kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-    if (out == NULL) return -1;
     out->buf = (char*)kvs_malloc((size_t)len + 1);
-    if (out->buf == NULL) {
-        kvs_free(out);
-        return -1;
-    }
     memcpy(out->buf, hello_map, (size_t)len);
     out->buf[len] = '\0';
     out->len = len;
@@ -1201,9 +1175,6 @@ int kvs_snapshot_append_one_kv_fp_uring(kvs_str_t* key, kvs_str_t* value) {
     }
     size_t total = kvs_snapshot_kv_record_len(key->len, value->len);
     char* buf = (char*)kvs_malloc(total);
-    if (buf == NULL) {
-        return -1;
-    }
     int n = kvs_snapshot_encode_kv_record(key, value, buf, total);
     if (n < 0) {
         kvs_free(buf);
@@ -1339,35 +1310,7 @@ int load_and_replay_commands() {
             }
             cursor += 2;
             tokens[i] = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-            if (!tokens[i]) {
-                KVS_LOGE("Loader", "tokens[%d] malloc 失败", i);
-                // 清理已分配 token + 资源
-                for (int j = 0; j < 10; j++) {
-                    if (tokens[j]) {
-                        kvs_str_free(tokens[j]);
-                        tokens[j] = NULL;
-                    }
-                }
-                munmap(map_base, file_size);
-                close(fd);
-                return -1;
-            }
-
             tokens[i]->buf = (char*)kvs_malloc((size_t)length + 1);
-            if (!tokens[i]->buf) {
-                kvs_free(tokens[i]);
-                tokens[i] = NULL;
-                KVS_LOGE("Loader", "tokens[%d]->buf 分配失败", i);
-                for (int j = 0; j < 10; j++) {
-                    if (tokens[j]) {
-                        kvs_str_free(tokens[j]);
-                        tokens[j] = NULL;
-                    }
-                }
-                munmap(map_base, file_size);
-                close(fd);
-                return -1;
-            }
             memcpy(tokens[i]->buf, cursor, (size_t)length);
             tokens[i]->buf[length] = '\0';
             tokens[i]->len = length;
@@ -1379,17 +1322,6 @@ int load_and_replay_commands() {
         /* kvs_protocol_Execute 需要 kvs_str_t*（连续首址），不是 kvs_str_t** */
         kvs_str_t arg_linear[10];
         for (int k = 0; k < exec_count; k++) {
-            if (tokens[k] == NULL) {
-                for (int j = 0; j < 10; j++) {
-                    if (tokens[j]) {
-                        kvs_str_free(tokens[j]);
-                        tokens[j] = NULL;
-                    }
-                }
-                munmap(map_base, file_size);
-                close(fd);
-                return -1;
-            }
             arg_linear[k].buf = tokens[k]->buf;
             arg_linear[k].len = tokens[k]->len;
         }
@@ -1543,13 +1475,7 @@ void load_kv_data() {
             break;
 
         kvs_str_t* key = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-        if (!key)
-            break;
         key->buf = (char*)kvs_malloc((size_t)key_len);
-        if (!key->buf) {
-            kvs_free(key);
-            break;
-        }
         memcpy(key->buf, cursor, (size_t)key_len);
         key->len = key_len;
         cursor += key_len;
@@ -1577,16 +1503,7 @@ void load_kv_data() {
         }
 
         kvs_str_t* value = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
-        if (!value) {
-            kvs_str_free(key);
-            break;
-        }
         value->buf = (char*)kvs_malloc((size_t)value_len);
-        if (!value->buf) {
-            kvs_free(value);
-            kvs_str_free(key);
-            break;
-        }
         memcpy(value->buf, cursor, (size_t)value_len);
         value->len = value_len;
         cursor += value_len;

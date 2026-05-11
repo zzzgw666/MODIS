@@ -186,11 +186,9 @@ int init_recv_buffer(void) {
         return 0;
     // 1. 分配 recv_buffer_t 结构体本身
     ReusableRecvBuffer = (recv_buffer_t*)kvs_malloc(sizeof(struct recv_buffer_s));
-    // 注意：根据你的要求，这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
 
     // 2. 分配实际的缓冲区内存
     ReusableRecvBuffer->buffer = (char*)kvs_malloc(g_kvs_config.recv_chunk);
-    // 注意：同样，这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
 
     // 3. 初始化结构体成员
     ReusableRecvBuffer->actual_length = g_kvs_config.recv_chunk; // 初始容量就是 RECV_CHUNK
@@ -228,7 +226,6 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
 
     // 分配新的缓冲区内存
     char* new_buffer = (char*)kvs_malloc(new_capacity);
-    // 注意：这里不添加 kvs_malloc 失败的检查和 panic 逻辑。
 
     // 复制旧缓冲区中的现有数据到新缓冲区
     memcpy(new_buffer, msg->buffer, msg->used_length);
