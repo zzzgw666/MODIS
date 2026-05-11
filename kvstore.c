@@ -90,14 +90,6 @@ void kvs_free(void* ptr) {
     mp_free_large(&g_kvs_pool, ptr);
 }
 
-void destory_msg_buffer(msg_buffer_t* m) {
-    if (!m)
-        return;
-    if (m->msgs)
-        kvs_free(m->msgs);
-    kvs_free(m);
-}
-
 #include <string.h>
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
@@ -253,92 +245,17 @@ void kvs_free_kv_val(kv_val_t *v) {
     if (v == NULL)
         return;
     if (v->str)
-        destory_msg_buffer(v->str);
+        kvs_str_free(v->str);
     kvs_free(v);
 }
 
 #endif /* KVS_FULL_PERSISTENCE */
 
-int kvs_strcmp(const msg_buffer_t* a, const msg_buffer_t* b) {
-
-    if (a == NULL || b == NULL) {
-        return -2;
-    }
-
-    // 2. 获取自定义长度（此时a/b均非NULL，可安全调用）
-    int lengtha = a->mLength;
-    int lengthb = b->mLength;
-
-    // 3. 修复类型不匹配：转size_t，适配strncmp的参数要求，同时防御负数
-    // 额外防御：如果长度为负，强制设为0，避免越界
-    size_t len_a = (lengtha < 0) ? 0 : (size_t)lengtha;
-    size_t len_b = (lengthb < 0) ? 0 : (size_t)lengthb;
-    size_t compare_len = (len_a <= len_b) ? len_a : len_b;
-
-    // 4. 你的核心比对逻辑（完全保留，不做任何改动）
-    // int res = strncmp(a, b, compare_len);
-    int res = strncmp(a->msgs, b->msgs, compare_len);
-    if (res == 0) {
-        if (lengtha < lengthb)
-            res = -1;
-        else if (lengtha > lengthb)
-            res = 1;
-        else
-            res = 0;
-    }
-
-    return res;
-}
-
-int kvs_strcasecmp(const msg_buffer_t *a, const msg_buffer_t *b) {
-    if (a == NULL || b == NULL || a->msgs == NULL || b->msgs == NULL)
-        return -2;
-    int lengtha = a->mLength;
-    int lengthb = b->mLength;
-    size_t len_a = (lengtha < 0) ? 0 : (size_t)lengtha;
-    size_t len_b = (lengthb < 0) ? 0 : (size_t)lengthb;
-    size_t compare_len = (len_a <= len_b) ? len_a : len_b;
-    int res = strncasecmp(a->msgs, b->msgs, compare_len);
-    if (res != 0)
-        return res;
-    if (lengtha < lengthb)
-        return -1;
-    if (lengtha > lengthb)
-        return 1;
-    return 0;
-}
-
-msg_buffer_t* kvs_sub_cmd_copy(const char* string, int length) {
-    if (string == NULL) {
-        return NULL;
-    }
-
-    // 防护2：长度负数防御，避免kvs_malloc传入负数（转成超大无符号数导致内存溢出）
-    if (length <= 0) {
-        return NULL;
-    }
-    msg_buffer_t* res = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
-
-    if (!res)
-        return NULL;
-
-    res->msgs = (char*)kvs_malloc(length);
-
-    if (!res->msgs) {
-        kvs_free(res);
-        return NULL;
-    }
-
-    res->mLength = length;
-    strncpy(res->msgs, string, length);
-    return res;
-}
-
 // const char* command[] = {"SET",  "GET",  "DEL",  "MOD",  "EXIST",  "SAVE",
 //                          "RSET", "RGET", "RDEL", "RMOD", "REXIST", "RSAVE",
 //                          "HSET", "HGET", "HDEL", "HMOD", "HEXIST", "HSAVE"};
 
-msg_buffer_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"SETEX", 5},
+kvs_str_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"SETEX", 5},
                                 {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"RSETEX", 5},
                                 {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"HSETEX", 5},
                                 {"SYNC", 4}};
@@ -398,8 +315,8 @@ static int kvs_u32_to_dec(char* buf, unsigned n) {
 
 
 
-/* 把普通字符串转换为 RESP Bulk String，返回新分配的 msg_buffer_t */
-static msg_buffer_t* kvs_build_resp_subString(char* content, int content_len) {
+/* 把普通字符串转换为 RESP Bulk String，返回新分配的 kvs_str_t */
+static kvs_str_t* kvs_build_resp_subString(char* content, int content_len) {
     // printf("%s\n",content);
     if (content == NULL || content_len <= 0) {
         return NULL;
@@ -410,28 +327,28 @@ static msg_buffer_t* kvs_build_resp_subString(char* content, int content_len) {
 
     int total = 1 + lenlen + 2 + content_len + 2; // $<len>\r\n<content>\r\n
 
-    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
     if (out == NULL) {
         return NULL;
     }
-    out->msgs = (char*)kvs_malloc((size_t)total + 1);
-    if (out->msgs == NULL) {
+    out->buf = (char*)kvs_malloc((size_t)total + 1);
+    if (out->buf == NULL) {
         kvs_free(out);
         return NULL;
     }
 
     int off = 0;
-    out->msgs[off++] = '$';
-    memcpy(out->msgs + off, lenbuf, (size_t)lenlen);
+    out->buf[off++] = '$';
+    memcpy(out->buf + off, lenbuf, (size_t)lenlen);
     off += lenlen;
-    out->msgs[off++] = '\r';
-    out->msgs[off++] = '\n';
-    memcpy(out->msgs + off, content, (size_t)content_len);
+    out->buf[off++] = '\r';
+    out->buf[off++] = '\n';
+    memcpy(out->buf + off, content, (size_t)content_len);
     off += content_len;
-    out->msgs[off++] = '\r';
-    out->msgs[off++] = '\n';
-    out->msgs[off] = '\0';
-    out->mLength = total;
+    out->buf[off++] = '\r';
+    out->buf[off++] = '\n';
+    out->buf[off] = '\0';
+    out->len = total;
 
     return out;
 }
@@ -454,7 +371,7 @@ tokens[2] -> {"value", 5}
  *
  */
 
-msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t* tokens, int count) {
+kvs_str_t* kvs_build_resp_cmd(kvs_str_t* tokens, int count) {
     if (tokens == NULL || count <= 0) {
         return NULL;
     }
@@ -468,12 +385,12 @@ msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t* tokens, int count) {
     /* 先计算总长度：*<count>\r\n + N * ($<len>\r\n<arg>\r\n) */
     size_t total = (size_t)(1 + countlen + 2);
     for (int i = 0; i < count; i++) {
-        if (tokens[i].msgs == NULL || tokens[i].mLength <= 0) {
+        if (tokens[i].buf == NULL || tokens[i].len <= 0) {
             return NULL;
         }
 
         char lenbuf[32];
-        int arglen = tokens[i].mLength;
+        int arglen = tokens[i].len;
         int lenlen = snprintf(lenbuf, sizeof(lenbuf), "%d", arglen);
         if (lenlen <= 0 || lenlen >= (int)sizeof(lenbuf)) {
             return NULL;
@@ -481,63 +398,63 @@ msg_buffer_t* kvs_build_resp_cmd(msg_buffer_t* tokens, int count) {
         total += (size_t)(1 + lenlen + 2 + arglen + 2);
     }
 
-    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
     if (out == NULL) {
         return NULL;
     }
-    out->msgs = (char*)kvs_malloc(total + 1);
-    if (out->msgs == NULL) {
+    out->buf = (char*)kvs_malloc(total + 1);
+    if (out->buf == NULL) {
         kvs_free(out);
         return NULL;
     }
-    out->mLength = (int)total;
+    out->len = (int)total;
 
     size_t off = 0;
-    out->msgs[off++] = '*';
-    memcpy(out->msgs + off, countbuf, (size_t)countlen);
+    out->buf[off++] = '*';
+    memcpy(out->buf + off, countbuf, (size_t)countlen);
     off += (size_t)countlen;
-    out->msgs[off++] = '\r';
-    out->msgs[off++] = '\n';
+    out->buf[off++] = '\r';
+    out->buf[off++] = '\n';
 
     for (int i = 0; i < count; i++) {
-        int arglen = tokens[i].mLength;
+        int arglen = tokens[i].len;
         char lenbuf[32];
         int lenlen = snprintf(lenbuf, sizeof(lenbuf), "%d", arglen);
         if (lenlen <= 0 || lenlen >= (int)sizeof(lenbuf)) {
-            destory_msg_buffer(out);
+            kvs_str_free(out);
             return NULL;
         }
 
-        out->msgs[off++] = '$';
-        memcpy(out->msgs + off, lenbuf, (size_t)lenlen);
+        out->buf[off++] = '$';
+        memcpy(out->buf + off, lenbuf, (size_t)lenlen);
         off += (size_t)lenlen;
-        out->msgs[off++] = '\r';
-        out->msgs[off++] = '\n';
-        memcpy(out->msgs + off, tokens[i].msgs, (size_t)arglen);
+        out->buf[off++] = '\r';
+        out->buf[off++] = '\n';
+        memcpy(out->buf + off, tokens[i].buf, (size_t)arglen);
         off += (size_t)arglen;
-        out->msgs[off++] = '\r';
-        out->msgs[off++] = '\n';
+        out->buf[off++] = '\r';
+        out->buf[off++] = '\n';
     }
 
     /* 保证 C 字符串形式，方便调试；写盘使用 mLength */
-    out->msgs[off] = '\0';
+    out->buf[off] = '\0';
     return out;
 }
 
-static void aof_async_submit(msg_buffer_t* m);
+static void aof_async_submit(kvs_str_t* m);
 
-void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** presponse, msg_buffer_t* cmd_resp) {
+void kvs_filter_protocol(kvs_str_t* tokens, int count, kvs_str_t** presponse, kvs_str_t* cmd_resp) {
 
     int need_persist = 0;
-    msg_buffer_t* cmd_resp_aof = NULL;
+    kvs_str_t* cmd_resp_aof = NULL;
 
     /*
-     * AOF：复用 server 侧已解析的整条 RESP（cmd_resp->msgs 指向 '*'，mLength 含末尾 '\n'）。
+     * AOF：复用 server 侧已解析的整条 RESP（cmd_resp->buf 指向 '*'，mLength 含末尾 '\n'）。
      * cmd_resp 为空或区间无效时跳过拷贝（禁止解引用 NULL）。
      */
-    if (g_kvs_config.appendonly && cmd_resp != NULL && cmd_resp->msgs != NULL && cmd_resp->mLength > 0) {
-        if (!kvs_strcasecmp(&tokens[0], &command_table[0]) || !kvs_strcasecmp(&tokens[0], &command_table[2]) || !kvs_strcasecmp(&tokens[0], &command_table[3]) || !kvs_strcasecmp(&tokens[0], &command_table[6])) {
-            cmd_resp_aof = kvs_sub_cmd_copy(cmd_resp->msgs, cmd_resp->mLength);
+    if (g_kvs_config.appendonly && cmd_resp != NULL && cmd_resp->buf != NULL && cmd_resp->len > 0) {
+        if (!kvs_str_casecmp(&tokens[0], &command_table[0]) || !kvs_str_casecmp(&tokens[0], &command_table[2]) || !kvs_str_casecmp(&tokens[0], &command_table[3]) || !kvs_str_casecmp(&tokens[0], &command_table[6])) {
+            cmd_resp_aof = kvs_str_new_copy(cmd_resp->buf, cmd_resp->len);
             if (cmd_resp_aof != NULL) {
                 need_persist = 1;
             }
@@ -557,13 +474,13 @@ void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     }
 
     if (cmd_resp_aof != NULL)
-        destory_msg_buffer(cmd_resp_aof);
+        kvs_str_free(cmd_resp_aof);
     return;
 }
 
 
 
-int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
+int kvs_build_response(kvs_str_t** response_ptr, char* content, int content_len) {
 
     if (content == NULL || content_len <= 0 || response_ptr == NULL) {
         return 0;
@@ -574,7 +491,7 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
         return -1;
     }
 
-    return (*response_ptr)->mLength;
+    return (*response_ptr)->len;
 }
 
 /*
@@ -582,28 +499,28 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
  * 不再走 kvs_build_resp_subString 的 $len\r\n... 包装。
  * 注意：literal 必须本身就是合法 RESP 协议片段，调用方负责传入正确的字面量。
  */
-int kvs_build_response_const(msg_buffer_t** response_ptr, const char* literal, int literal_len) {
+int kvs_build_response_const(kvs_str_t** response_ptr, const char* literal, int literal_len) {
     if (response_ptr == NULL || literal == NULL || literal_len <= 0) {
         return 0;
     }
 
-    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
     if (out == NULL) {
         return -1;
     }
-    out->msgs = (char*)kvs_malloc((size_t)literal_len + 1);
-    if (out->msgs == NULL) {
+    out->buf = (char*)kvs_malloc((size_t)literal_len + 1);
+    if (out->buf == NULL) {
         kvs_free(out);
         return -1;
     }
-    memcpy(out->msgs, literal, (size_t)literal_len);
-    out->msgs[literal_len] = '\0';
-    out->mLength = literal_len;
+    memcpy(out->buf, literal, (size_t)literal_len);
+    out->buf[literal_len] = '\0';
+    out->len = literal_len;
 
     *response_ptr = out;
     return literal_len;
 }
-// int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len) {
+// int kvs_build_response(kvs_str_t** response_ptr, char* content, int content_len) {
 
 //     if (content == NULL || content_len <= 0 || response_ptr == NULL) {
 //         return 0;
@@ -614,13 +531,13 @@ int kvs_build_response_const(msg_buffer_t** response_ptr, const char* literal, i
 //         return -1;
 //     }
 
-//     return (*response_ptr)->mLength;
+//     return (*response_ptr)->len;
 // }
 
 
 
 
-static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
+static int kvs_build_resp3_hello(kvs_str_t** response_ptr) {
     if (response_ptr == NULL) return -1;
 
     /*
@@ -645,16 +562,16 @@ static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
         "+role\r\n+master\r\n";
 
     const int len = (int)(sizeof(hello_map) - 1);
-    msg_buffer_t* out = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+    kvs_str_t* out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
     if (out == NULL) return -1;
-    out->msgs = (char*)kvs_malloc((size_t)len + 1);
-    if (out->msgs == NULL) {
+    out->buf = (char*)kvs_malloc((size_t)len + 1);
+    if (out->buf == NULL) {
         kvs_free(out);
         return -1;
     }
-    memcpy(out->msgs, hello_map, (size_t)len);
-    out->msgs[len] = '\0';
-    out->mLength = len;
+    memcpy(out->buf, hello_map, (size_t)len);
+    out->buf[len] = '\0';
+    out->len = len;
     *response_ptr = out;
     return len;
 }
@@ -665,14 +582,14 @@ static int kvs_build_resp3_hello(msg_buffer_t** response_ptr) {
 
 
 /* SETEX / RSETEX / HSETEX：tokens[1]=key, tokens[2]=TTL（秒，与 Redis SETEX 一致）, tokens[3]=value */
-static int kvs_parse_setex_ttl_seconds(const msg_buffer_t *tok, int *out_ms) {
-    if (tok == NULL || tok->msgs == NULL || tok->mLength <= 0 || out_ms == NULL)
+static int kvs_parse_setex_ttl_seconds(const kvs_str_t *tok, int *out_ms) {
+    if (tok == NULL || tok->buf == NULL || tok->len <= 0 || out_ms == NULL)
         return -1;
     char buf[64];
-    if (tok->mLength >= (int)sizeof(buf))
+    if (tok->len >= (int)sizeof(buf))
         return -1;
-    memcpy(buf, tok->msgs, (size_t)tok->mLength);
-    buf[tok->mLength] = '\0';
+    memcpy(buf, tok->buf, (size_t)tok->len);
+    buf[tok->len] = '\0';
     char *endp = NULL;
     long long sec = strtoll(buf, &endp, 10);
     if (endp == buf || *endp != '\0' || sec < 0)
@@ -686,13 +603,13 @@ static int kvs_parse_setex_ttl_seconds(const msg_buffer_t *tok, int *out_ms) {
 }
 
 /********************************************************************************************************* */
-int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** presponse) {
-    /* tokens 指向连续 msg_buffer_t；msgs 可指向复用读缓冲，业务层/存储层在落表时自行深拷贝 */
+int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
+    /* tokens 指向连续 kvs_str_t；msgs 可指向复用读缓冲，业务层/存储层在落表时自行深拷贝 */
 
     // printf("count: %d\n", count);
     // for (int i = 0; i < count; i++) {
     //     printf("**********************************************\n");
-    //     printf("token:[%d]:\n[%s]\n", i, tokens[i]->msgs);
+    //     printf("token:[%d]:\n[%s]\n", i, tokens[i]->buf);
     //     printf("**********************************************\n");
     // }
     if (tokens == NULL || count == 0)
@@ -701,7 +618,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     int cmd = -1;
     for (int i = KVS_CMD_SET; i <= KVS_CMD_SETEX; i++) {
 
-        if (kvs_strcasecmp(&tokens[0], &command_table[i]) == 0) {
+        if (kvs_str_casecmp(&tokens[0], &command_table[i]) == 0) {
             /* 根据配置选择命令表偏移，替代 USE_STRUCTURE 宏编译期切换 */
             int offset = 0;
             switch (g_kvs_config.data_structure) {
@@ -724,7 +641,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     }
 
     /* 全局命令（不依赖数据结构，固定索引匹配） */
-    if (cmd == -1 && kvs_strcasecmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
+    if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
         cmd = KVS_CMD_SYNC;
     }
 
@@ -735,8 +652,8 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
     int ret = 0;
 
 
-    msg_buffer_t* key = (count > 1) ? &tokens[1] : NULL;
-    msg_buffer_t* value = (count > 2) ? &tokens[2] : NULL;
+    kvs_str_t* key = (count > 1) ? &tokens[1] : NULL;
+    kvs_str_t* value = (count > 2) ? &tokens[2] : NULL;
 
     switch (cmd) {
 
@@ -754,11 +671,11 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             break;
 
         case KVS_CMD_GET: {
-            msg_buffer_t* result = kvs_array_get(&global_array, key);
+            kvs_str_t* result = kvs_array_get(&global_array, key);
             if (result == NULL) {
                 length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             } else {
-                length = kvs_build_response(presponse, result->msgs, result->mLength);
+                length = kvs_build_response(presponse, result->buf, result->len);
             }
             break;
         }
@@ -795,7 +712,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
-            msg_buffer_t *val_ex = &tokens[3];
+            kvs_str_t *val_ex = &tokens[3];
             ret = kvs_array_set(&global_array, key, val_ex, ttl_ms);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
@@ -843,12 +760,12 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 
         case KVS_CMD_RGET: {
 
-            msg_buffer_t* result = kvs_rbtree_get(&global_rbtree, key);
+            kvs_str_t* result = kvs_rbtree_get(&global_rbtree, key);
             if (result == NULL) {
                 length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             } else {
 
-                length = kvs_build_response(presponse, result->msgs, result->mLength);
+                length = kvs_build_response(presponse, result->buf, result->len);
             }
             break;
         }
@@ -886,7 +803,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
-            msg_buffer_t *val_rx = &tokens[3];
+            kvs_str_t *val_rx = &tokens[3];
             ret = kvs_rbtree_set(&global_rbtree, key, val_rx, ttl_ms_r);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
@@ -935,11 +852,11 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
-            msg_buffer_t* result = kvs_hash_get(&global_hash, key);
+            kvs_str_t* result = kvs_hash_get(&global_hash, key);
             if (result == NULL)
                 length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
             else
-                length = kvs_build_response(presponse, result->msgs, result->mLength);
+                length = kvs_build_response(presponse, result->buf, result->len);
             break;
         }
 
@@ -981,7 +898,7 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
-            msg_buffer_t *val_hx = &tokens[3];
+            kvs_str_t *val_hx = &tokens[3];
             ret = kvs_hash_set(&global_hash, key, val_hx, ttl_ms_h);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
@@ -1030,9 +947,9 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 
             // 兼容 Redis 连接握手命令：HELLO ...（暂不做认证，直接放过）
             // 例如：*5 $5 hello $1 3 $4 auth $7 default $6 123456
-            if (count >= 1 && &tokens[0] && tokens[0].msgs) {
-                char* cmd0 = tokens[0].msgs;
-                int cmd0_len = tokens[0].mLength; // tokens[i]->msgs 已是纯文本
+            if (count >= 1 && &tokens[0] && tokens[0].buf) {
+                char* cmd0 = tokens[0].buf;
+                int cmd0_len = tokens[0].len; // tokens[i]->buf 已是纯文本
                 if (cmd0_len == 5 && (cmd0[0] == 'h' || cmd0[0] == 'H') && (cmd0[1] == 'e' || cmd0[1] == 'E') && (cmd0[2] == 'l' || cmd0[2] == 'L') && (cmd0[3] == 'l' || cmd0[3] == 'L') && (cmd0[4] == 'o' || cmd0[4] == 'O')) {
                     /*
                      * go-redis 会用 HELLO 3 协商 RESP3，并期待 map reply。
@@ -1048,20 +965,20 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
             // tokens[1] -> "$3\r\nGET\r\n"
             // tokens[2] -> "$4\r\nsave\r\n" 或 "$10\r\nappendonly\r\n"
 
-            if (count >= 3 && tokens[0].msgs && tokens[1].msgs && tokens[2].msgs) {
+            if (count >= 3 && tokens[0].buf && tokens[1].buf && tokens[2].buf) {
                 // 拿出第一个元素，看是不是 CONFIG
-                char* cmd = tokens[0].msgs;
-                int cmd_len = tokens[0].mLength; // tokens[i]->msgs 已是纯文本
+                char* cmd = tokens[0].buf;
+                int cmd_len = tokens[0].len; // tokens[i]->buf 已是纯文本
                 if (cmd_len == 6 && strncmp(cmd, "CONFIG", 6) == 0) {
 
                     // 第二个元素，看是不是 GET
-                    char* sub = tokens[1].msgs;
-                    int sub_len = tokens[1].mLength;
+                    char* sub = tokens[1].buf;
+                    int sub_len = tokens[1].len;
                     if (sub_len == 3 && strncmp(sub, "GET", 3) == 0) {
 
                         // 第三个元素，就是你要比对的 "save" / "appendonly"
-                        char* key = tokens[2].msgs;
-                        int key_len = tokens[2].mLength;
+                        char* key = tokens[2].buf;
+                        int key_len = tokens[2].len;
 
                         // 直接回 key 文本，kvs_build_response 内部统一包装成 RESP
                         char buf[256];
@@ -1088,14 +1005,14 @@ int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** prespon
 
 /* 增量 AOF：SPSC 无锁环队 + 单写线程长驻 fopen ab，热路径只入队 */
 #define AOF_Q_CAP 8192u
-static msg_buffer_t* g_aof_q[AOF_Q_CAP];
+static kvs_str_t* g_aof_q[AOF_Q_CAP];
 static _Atomic size_t g_aof_q_head;
 static _Atomic size_t g_aof_q_tail;
 static _Atomic int g_aof_writer_stop;
 static pthread_t g_aof_writer_td;
 static int g_aof_writer_join_needed;
 
-static void aof_q_enqueue(msg_buffer_t* m) {
+static void aof_q_enqueue(kvs_str_t* m) {
     const size_t mask = AOF_Q_CAP - 1u;
     for (;;) {
         size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_relaxed);
@@ -1133,20 +1050,20 @@ static void* aof_writer_thread(void* arg) {
             sched_yield();
             continue;
         }
-        msg_buffer_t* m = g_aof_q[h & mask];
+        kvs_str_t* m = g_aof_q[h & mask];
         atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
-        if (m != NULL && m->msgs != NULL && m->mLength > 0) {
+        if (m != NULL && m->buf != NULL && m->len > 0) {
 #if ENABLE_IO_URING_AOF
-            (void)aof_io_uring_submit(m->msgs, (size_t)m->mLength);
+            (void)aof_io_uring_submit(m->buf, (size_t)m->len);
 #else
-            fwrite(m->msgs, 1, (size_t)m->mLength, fp);
+            fwrite(m->buf, 1, (size_t)m->len, fp);
             /* 全缓冲 FILE*：不 fflush 则数据停在用户态缓冲，其它进程/编辑器打开文件仍为空 */
             if (fflush(fp) != 0) {
                 KVS_LOGW_ERRNO("AOF", "AOF 异步 fflush 失败");
             }
 #endif
         }
-        destory_msg_buffer(m);
+        kvs_str_free(m);
     }
 #if !ENABLE_IO_URING_AOF
     fclose(fp);
@@ -1174,11 +1091,11 @@ static void* aof_writer_thread(void* arg) {
 //             sched_yield();
 //             continue;
 //         }
-//         msg_buffer_t* m = g_aof_q[h & mask];
+//         kvs_str_t* m = g_aof_q[h & mask];
 //         atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
-//         if (m != NULL && m->msgs != NULL && m->mLength > 0)
-//             fwrite(m->msgs, 1, (size_t)m->mLength, fp);
-//         destory_msg_buffer(m);
+//         if (m != NULL && m->buf != NULL && m->len > 0)
+//             fwrite(m->buf, 1, (size_t)m->len, fp);
+//         kvs_str_free(m);
 //     }
 //     fclose(fp);
 //     return NULL;
@@ -1206,12 +1123,12 @@ static void aof_writer_stop_join(void) {
 }
 
 /* 接管 msg 所有权：成功入队后由写线程 destory；否则在此同步写并释放 */
-static void aof_async_submit(msg_buffer_t* m) {
+static void aof_async_submit(kvs_str_t* m) {
     if (m == NULL)
         return;
     if (!g_aof_writer_join_needed) {
         flush_buffer_to_file(m);
-        destory_msg_buffer(m);
+        kvs_str_free(m);
         return;
     }
     aof_q_enqueue(m);
@@ -1233,13 +1150,13 @@ static void kvs_fsync_file(const char* path) {
     close(fd);
 }
 
-void flush_buffer_to_file(msg_buffer_t* msg) {
-    if (msg == NULL || msg->msgs == NULL || msg->mLength <= 0) {
+void flush_buffer_to_file(kvs_str_t* msg) {
+    if (msg == NULL || msg->buf == NULL || msg->len <= 0) {
         return;
     }
 
 #if ENABLE_IO_URING_AOF
-    (void)aof_io_uring_submit(msg->msgs, (size_t)msg->mLength);
+    (void)aof_io_uring_submit(msg->buf, (size_t)msg->len);
 #else
     // FILE* file = fopen(LOG_FILE, "ab");
     FILE* file = fopen(g_kvs_config.log_file, "ab");
@@ -1248,7 +1165,7 @@ void flush_buffer_to_file(msg_buffer_t* msg) {
         return;
     }
 
-    size_t n = fwrite(msg->msgs, 1, (size_t)msg->mLength, file);
+    size_t n = fwrite(msg->buf, 1, (size_t)msg->len, file);
     (void)n;
     fclose(file);
     // kvs_fsync_file(g_kvs_config.log_file);
@@ -1269,12 +1186,12 @@ size_t kvs_snapshot_kv_record_len(int klen, int vlen) {
     return k_digits + 1 + (size_t)klen + 1 + v_digits + 1 + (size_t)vlen + 1;
 }
 
-int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* buf, size_t cap) {
-    if (!key || !value || key->mLength <= 0 || value->mLength <= 0) {
+int kvs_snapshot_encode_kv_record(kvs_str_t* key, kvs_str_t* value, char* buf, size_t cap) {
+    if (!key || !value || key->len <= 0 || value->len <= 0) {
         return -1;
     }
-    int klen = key->mLength;
-    int vlen = value->mLength;
+    int klen = key->len;
+    int vlen = value->len;
     size_t need = kvs_snapshot_kv_record_len(klen, vlen);
     if (cap < need) {
         return -1;
@@ -1287,7 +1204,7 @@ int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* 
     }
     p += n1;
     rem -= (size_t)n1;
-    memcpy(p, key->msgs, (size_t)klen);
+    memcpy(p, key->buf, (size_t)klen);
     p += klen;
     rem -= (size_t)klen;
     *p++ = '\n';
@@ -1298,7 +1215,7 @@ int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* 
     }
     p += n2;
     rem -= (size_t)n2;
-    memcpy(p, value->msgs, (size_t)vlen);
+    memcpy(p, value->buf, (size_t)vlen);
     p += vlen;
     rem -= (size_t)vlen;
     *p++ = '\n';
@@ -1306,23 +1223,23 @@ int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* 
     return (int)(p - buf);
 }
 
-int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* value) {
-    if (!file || !key || !value || key->mLength <= 0 || value->mLength <= 0) {
+int kvs_snapshot_write_kv_record(FILE* file, kvs_str_t* key, kvs_str_t* value) {
+    if (!file || !key || !value || key->len <= 0 || value->len <= 0) {
         return 0;
     }
-    if (fprintf(file, "%d\n", key->mLength) < 0) {
+    if (fprintf(file, "%d\n", key->len) < 0) {
         return -1;
     }
-    if (fwrite(key->msgs, 1, (size_t)key->mLength, file) != (size_t)key->mLength) {
+    if (fwrite(key->buf, 1, (size_t)key->len, file) != (size_t)key->len) {
         return -1;
     }
     if (fputc('\n', file) == EOF) {
         return -1;
     }
-    if (fprintf(file, "%d\n", value->mLength) < 0) {
+    if (fprintf(file, "%d\n", value->len) < 0) {
         return -1;
     }
-    if (fwrite(value->msgs, 1, (size_t)value->mLength, file) != (size_t)value->mLength) {
+    if (fwrite(value->buf, 1, (size_t)value->len, file) != (size_t)value->len) {
         return -1;
     }
     if (fputc('\n', file) == EOF) {
@@ -1332,11 +1249,11 @@ int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* va
 }
 
 #if ENABLE_IO_URING_FULL_SNAPSHOT
-int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value) {
-    if (!key || !value || key->mLength <= 0 || value->mLength <= 0) {
+int kvs_snapshot_append_one_kv_fp_uring(kvs_str_t* key, kvs_str_t* value) {
+    if (!key || !value || key->len <= 0 || value->len <= 0) {
         return 0;
     }
-    size_t total = kvs_snapshot_kv_record_len(key->mLength, value->mLength);
+    size_t total = kvs_snapshot_kv_record_len(key->len, value->len);
     char* buf = (char*)kvs_malloc(total);
     if (buf == NULL) {
         return -1;
@@ -1445,7 +1362,7 @@ int load_and_replay_commands() {
     char* cursor = (char*)map_base;
     char* end = cursor + file_size;
     int count = 0;
-    msg_buffer_t* tokens[10];
+    kvs_str_t* tokens[10];
 
     for (int i = 0; i < 10; i++) {
         tokens[i] = NULL;
@@ -1475,13 +1392,13 @@ int load_and_replay_commands() {
                 cursor++;
             }
             cursor += 2;
-            tokens[i] = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+            tokens[i] = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
             if (!tokens[i]) {
                 KVS_LOGE("Loader", "tokens[%d] malloc 失败", i);
                 // 清理已分配 token + 资源
                 for (int j = 0; j < 10; j++) {
                     if (tokens[j]) {
-                        destory_msg_buffer(tokens[j]);
+                        kvs_str_free(tokens[j]);
                         tokens[j] = NULL;
                     }
                 }
@@ -1490,14 +1407,14 @@ int load_and_replay_commands() {
                 return -1;
             }
 
-            tokens[i]->msgs = (char*)kvs_malloc((size_t)length + 1);
-            if (!tokens[i]->msgs) {
+            tokens[i]->buf = (char*)kvs_malloc((size_t)length + 1);
+            if (!tokens[i]->buf) {
                 kvs_free(tokens[i]);
                 tokens[i] = NULL;
-                KVS_LOGE("Loader", "tokens[%d]->msgs 分配失败", i);
+                KVS_LOGE("Loader", "tokens[%d]->buf 分配失败", i);
                 for (int j = 0; j < 10; j++) {
                     if (tokens[j]) {
-                        destory_msg_buffer(tokens[j]);
+                        kvs_str_free(tokens[j]);
                         tokens[j] = NULL;
                     }
                 }
@@ -1505,21 +1422,21 @@ int load_and_replay_commands() {
                 close(fd);
                 return -1;
             }
-            memcpy(tokens[i]->msgs, cursor, (size_t)length);
-            tokens[i]->msgs[length] = '\0';
-            tokens[i]->mLength = length;
+            memcpy(tokens[i]->buf, cursor, (size_t)length);
+            tokens[i]->buf[length] = '\0';
+            tokens[i]->len = length;
             cursor += length;
             //跳过\r\n
             cursor += 2;
         }
 
-        /* kvs_protocol_Execute 需要 msg_buffer_t*（连续首址），不是 msg_buffer_t** */
-        msg_buffer_t arg_linear[10];
+        /* kvs_protocol_Execute 需要 kvs_str_t*（连续首址），不是 kvs_str_t** */
+        kvs_str_t arg_linear[10];
         for (int k = 0; k < exec_count; k++) {
             if (tokens[k] == NULL) {
                 for (int j = 0; j < 10; j++) {
                     if (tokens[j]) {
-                        destory_msg_buffer(tokens[j]);
+                        kvs_str_free(tokens[j]);
                         tokens[j] = NULL;
                     }
                 }
@@ -1527,8 +1444,8 @@ int load_and_replay_commands() {
                 close(fd);
                 return -1;
             }
-            arg_linear[k].msgs = tokens[k]->msgs;
-            arg_linear[k].mLength = tokens[k]->mLength;
+            arg_linear[k].buf = tokens[k]->buf;
+            arg_linear[k].len = tokens[k]->len;
         }
         int ret = kvs_protocol_Execute(arg_linear, exec_count, NULL);
         if (ret == -1) {
@@ -1539,7 +1456,7 @@ int load_and_replay_commands() {
 
         for (int j = 0; j < exec_count; j++) {
             if (tokens[j]) {
-                destory_msg_buffer(tokens[j]);
+                kvs_str_free(tokens[j]);
                 tokens[j] = NULL;
             }
         }
@@ -1679,19 +1596,19 @@ void load_kv_data() {
         if (key_len <= 0 || cursor + key_len > end)
             break;
 
-        msg_buffer_t* key = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+        kvs_str_t* key = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
         if (!key)
             break;
-        key->msgs = (char*)kvs_malloc((size_t)key_len);
-        if (!key->msgs) {
+        key->buf = (char*)kvs_malloc((size_t)key_len);
+        if (!key->buf) {
             kvs_free(key);
             break;
         }
-        memcpy(key->msgs, cursor, (size_t)key_len);
-        key->mLength = key_len;
+        memcpy(key->buf, cursor, (size_t)key_len);
+        key->len = key_len;
         cursor += key_len;
         if (cursor >= end) {
-            destory_msg_buffer(key);
+            kvs_str_free(key);
             break;
         }
         cursor++; /* skip '\n' after key bytes */
@@ -1703,33 +1620,33 @@ void load_kv_data() {
             cursor++;
         }
         if (cursor >= end) {
-            destory_msg_buffer(key);
+            kvs_str_free(key);
             break;
         }
         cursor++; /* skip '\n' */
 
         if (value_len <= 0 || cursor + value_len > end) {
-            destory_msg_buffer(key);
+            kvs_str_free(key);
             break;
         }
 
-        msg_buffer_t* value = (msg_buffer_t*)kvs_malloc(sizeof(msg_buffer_t));
+        kvs_str_t* value = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
         if (!value) {
-            destory_msg_buffer(key);
+            kvs_str_free(key);
             break;
         }
-        value->msgs = (char*)kvs_malloc((size_t)value_len);
-        if (!value->msgs) {
+        value->buf = (char*)kvs_malloc((size_t)value_len);
+        if (!value->buf) {
             kvs_free(value);
-            destory_msg_buffer(key);
+            kvs_str_free(key);
             break;
         }
-        memcpy(value->msgs, cursor, (size_t)value_len);
-        value->mLength = value_len;
+        memcpy(value->buf, cursor, (size_t)value_len);
+        value->len = value_len;
         cursor += value_len;
         if (cursor >= end) {
-            destory_msg_buffer(key);
-            destory_msg_buffer(value);
+            kvs_str_free(key);
+            kvs_str_free(value);
             break;
         }
         cursor++; /* skip '\n' after value bytes */
@@ -1756,9 +1673,9 @@ void load_kv_data() {
 
       /* 存储层已深拷贝；临时 key/value 始终由此释放 */
         if (key)
-            destory_msg_buffer(key);
+            kvs_str_free(key);
         if (value)
-            destory_msg_buffer(value);
+            kvs_str_free(value);
     }
 
     munmap(map_base, file_size);

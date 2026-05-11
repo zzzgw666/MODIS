@@ -41,7 +41,7 @@ void clean_conn_list(struct conn* c) {
 
 /******************************************************************************************************************************************** */
 
-void responses_collection_append(responses_collection_t* responses, msg_buffer_t* one) {
+void responses_collection_append(responses_collection_t* responses, kvs_str_t* one) {
     if (!responses || !one)
         return;
 
@@ -60,7 +60,7 @@ void responses_collection_append(responses_collection_t* responses, msg_buffer_t
         responses->tail = n;
     }
 
-    responses->total_length += one->mLength;
+    responses->total_length += one->len;
 }
 
 void responses_collection_clear(responses_collection_t* responses) {
@@ -71,8 +71,8 @@ void responses_collection_clear(responses_collection_t* responses) {
     while (p) {
         response_node_t* nx = p->next;
         if (p->response_ptr) {
-            if (p->response_ptr->msgs)
-                kvs_free(p->response_ptr->msgs); // [修复] 统一 kvs_free
+            if (p->response_ptr->buf)
+                kvs_free(p->response_ptr->buf); // [修复] 统一 kvs_free
             kvs_free(p->response_ptr);
         }
         kvs_free(p);
@@ -104,13 +104,13 @@ int responses_collection_pack(responses_collection_t* responses, struct conn* c)
 
     int off = 0;
     for (response_node_t* p = responses->head; p; p = p->next) {
-        msg_buffer_t* m = p->response_ptr;
-        if (!m || m->mLength <= 0 || !m->msgs)
+        kvs_str_t* m = p->response_ptr;
+        if (!m || m->len <= 0 || !m->buf)
             continue;
-        // printf("m->mLength: %d",m->mLength);
-        memcpy(buf + off, m->msgs, (size_t)m->mLength);
+        // printf("m->len: %d",m->len);
+        memcpy(buf + off, m->buf, (size_t)m->len);
         // printf("buf: %s",buf);
-        off += m->mLength;
+        off += m->len;
     }
 
     c->wbuffer = buf;
@@ -123,14 +123,14 @@ int responses_collection_pack(responses_collection_t* responses, struct conn* c)
 
 /* tokens 首址 + 数量：只把各 slot 的引用清零，不 free（msgs 指向复用读缓冲） */
 
-void tokens_clear(msg_buffer_t* tokens, int cmd_count) {
+void tokens_clear(kvs_str_t* tokens, int cmd_count) {
     if (tokens == NULL)
         return;
     if (cmd_count > 10)
         cmd_count = 10;
     for (int i = 0; i < cmd_count; i++) {
-        tokens[i].msgs = NULL;
-        tokens[i].mLength = 0;
+        tokens[i].buf = NULL;
+        tokens[i].len = 0;
     }
 }
 
@@ -242,8 +242,8 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
 }
 
 
-static void echo_response(msg_buffer_t** tokens, int count, msg_buffer_t** presponse) {
-    * presponse = kvs_malloc(sizeof(msg_buffer_t));
+static void echo_response(kvs_str_t** tokens, int count, kvs_str_t** presponse) {
+    * presponse = kvs_malloc(sizeof(kvs_str_t));
 
 }
 
@@ -254,7 +254,7 @@ static void echo_response(msg_buffer_t** tokens, int count, msg_buffer_t** presp
 /* 🟢 协议解析 + 调 kvs 业务（kvs_filter_protocol）；主从静默在下方网络层判断 */
 int processInputBuffer(struct conn* c) {
 
-    msg_buffer_t tokens[10];
+    kvs_str_t tokens[10];
 
     responses_collection_t responses = {0};
 
@@ -401,8 +401,8 @@ int processInputBuffer(struct conn* c) {
                 goto parsing_complete;
             }
 
-            tokens[i].mLength = str_len;
-            tokens[i].msgs = iter;
+            tokens[i].len = str_len;
+            tokens[i].buf = iter;
 
             ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, str_len);
             //此时在\r上
@@ -420,16 +420,16 @@ int processInputBuffer(struct conn* c) {
             }
         }
 
-        msg_buffer_t* single_response = NULL;
+        kvs_str_t* single_response = NULL;
 
         /*
          * 整条 RESP 命令字节区间：[next_parsing_pos, iter] 闭区间。
          * 进入 while 时 next_parsing_pos 指向本命令的 '*'；内层 for 结束后 iter 指向最后一个 bulk 的结尾 '\n'。
          * 长度 = iter - next_parsing_pos + 1，与 AOF/语义一致，勿改成 iter - start（会少 1 字节）。
          */
-        msg_buffer_t cmd_string;
-        cmd_string.msgs = ReusableRecvBuffer->next_parsing_pos;
-        cmd_string.mLength = (int)(iter - ReusableRecvBuffer->next_parsing_pos) + 1;
+        kvs_str_t cmd_string;
+        cmd_string.buf = ReusableRecvBuffer->next_parsing_pos;
+        cmd_string.len = (int)(iter - ReusableRecvBuffer->next_parsing_pos) + 1;
         kvs_filter_protocol(tokens, cmd_count, &single_response, &cmd_string);
  
         tokens_clear(tokens, cmd_count);

@@ -69,26 +69,17 @@ extern int ntyco_start(unsigned short port);
 
 #if KVS_FULL_PERSISTENCE
 
-
-typedef struct msg_buffer_s{
-	char *msgs;
-	int mLength;
-} msg_buffer_t;
+#include "kvs_str.h"
 
 typedef struct kvobj_s {
-    msg_buffer_t* str; // 我的真实数据
+    kvs_str_t* str; // 我的真实数据
     long long expire;
 } kvobj_t;
 
 /* kv_key_t / kv_val_t：仅用于「持久存在于索引结构里的槽位」成员（见下方 struct）。
- * 协议 token、API 入参、kvs_sub_cmd_copy 返回值等流程中的量一律用 msg_buffer_t*，勿写 kv_*。 */
-typedef msg_buffer_t kv_key_t;
+ * 协议 token、API 入参、kvs_str_new_copy 返回值等流程中的量一律用 kvs_str_t*，勿写 kv_*。 */
+typedef kvs_str_t kv_key_t;
 typedef kvobj_t kv_val_t;
-
-
-
-
-void destory_msg_buffer(msg_buffer_t* m);
 
 long long kvs_wallclock_ms(void);
 /* expire < 0 永久，不调系统时间；expire > 0 为绝对到期毫秒时间戳，已过期返回非 0 */
@@ -113,10 +104,10 @@ int kvs_snapshot_save();
 void load_kv_data();
 
 size_t kvs_snapshot_kv_record_len(int klen, int vlen);
-int kvs_snapshot_encode_kv_record(msg_buffer_t* key, msg_buffer_t* value, char* buf, size_t cap);
-int kvs_snapshot_write_kv_record(FILE* file, msg_buffer_t* key, msg_buffer_t* value);
+int kvs_snapshot_encode_kv_record(kvs_str_t* key, kvs_str_t* value, char* buf, size_t cap);
+int kvs_snapshot_write_kv_record(FILE* file, kvs_str_t* key, kvs_str_t* value);
 #if ENABLE_IO_URING_FULL_SNAPSHOT
-int kvs_snapshot_append_one_kv_fp_uring(msg_buffer_t* key, msg_buffer_t* value);
+int kvs_snapshot_append_one_kv_fp_uring(kvs_str_t* key, kvs_str_t* value);
 #endif
 
 #endif
@@ -153,11 +144,11 @@ void kvs_array_destory(kvs_array_t *inst);
 
 /* set_expire: -1 永久；>=0 为 TTL（毫秒），内部转为绝对到期时间。
  * 键已存在且未过期返回 1；过期则删槽再插入；不存在则插入。 */
-int kvs_array_set(kvs_array_t *inst, const msg_buffer_t *key, const msg_buffer_t *value, int set_expire);
-int kvs_array_mod(kvs_array_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value);
-msg_buffer_t *kvs_array_get(kvs_array_t *inst, msg_buffer_t *key);
-int kvs_array_del(kvs_array_t *inst, msg_buffer_t *key);
-int kvs_array_exsit(kvs_array_t *inst, msg_buffer_t *key);
+int kvs_array_set(kvs_array_t *inst, const kvs_str_t *key, const kvs_str_t *value, int set_expire);
+int kvs_array_mod(kvs_array_t *inst, kvs_str_t *key, const kvs_str_t *new_value);
+kvs_str_t *kvs_array_get(kvs_array_t *inst, kvs_str_t *key);
+int kvs_array_del(kvs_array_t *inst, kvs_str_t *key);
+int kvs_array_exsit(kvs_array_t *inst, kvs_str_t *key);
 kvs_collection_t* kvs_array_collect_data(kvs_array_t *inst);
 int kvs_array_write_snapshot_to_file(kvs_array_t* inst, FILE* file);
 #endif
@@ -191,15 +182,15 @@ int kvs_rbtree_create(kvs_rbtree_t *inst);
 
 void kvs_rbtree_destory(kvs_rbtree_t *inst);
 
-int kvs_rbtree_set(kvs_rbtree_t *inst, const msg_buffer_t *key, const msg_buffer_t *value, int set_expire);
-int kvs_rbtree_mod(kvs_rbtree_t *inst, msg_buffer_t *key, const msg_buffer_t *new_value);
+int kvs_rbtree_set(kvs_rbtree_t *inst, const kvs_str_t *key, const kvs_str_t *value, int set_expire);
+int kvs_rbtree_mod(kvs_rbtree_t *inst, kvs_str_t *key, const kvs_str_t *new_value);
 
-msg_buffer_t *kvs_rbtree_get(kvs_rbtree_t *inst, msg_buffer_t *key);
+kvs_str_t *kvs_rbtree_get(kvs_rbtree_t *inst, kvs_str_t *key);
 
 
-int kvs_rbtree_del(kvs_rbtree_t *inst, msg_buffer_t *key);
+int kvs_rbtree_del(kvs_rbtree_t *inst, kvs_str_t *key);
 
-int kvs_rbtree_exsit(kvs_rbtree_t *inst, msg_buffer_t *key);
+int kvs_rbtree_exsit(kvs_rbtree_t *inst, kvs_str_t *key);
 // int kvs_rbtree_load_in_file(rbtree* T);
 kvs_collection_t* kvs_rbtree_collect_data(rbtree* T);
 int kvs_rbtree_write_snapshot_to_file(rbtree* T, FILE* file);
@@ -232,12 +223,12 @@ typedef struct hashtable_s kvs_hash_t;
 kvs_collection_t* kvs_hash_collect_data(hashtable_t *hash);
 int kvs_hash_write_snapshot_to_file(hashtable_t* hash, FILE* file);
 // int kvs_hash_load_in_file(hashtable_t *hash);
-int kvs_hash_set(hashtable_t* hash, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire);
-int kvs_hash_mod(hashtable_t* hash, msg_buffer_t* key, const msg_buffer_t* new_value);
-msg_buffer_t *kvs_hash_get(hashtable_t* hash, msg_buffer_t* key);
+int kvs_hash_set(hashtable_t* hash, const kvs_str_t* key, const kvs_str_t* value, int set_expire);
+int kvs_hash_mod(hashtable_t* hash, kvs_str_t* key, const kvs_str_t* new_value);
+kvs_str_t *kvs_hash_get(hashtable_t* hash, kvs_str_t* key);
 int kvs_hash_count(hashtable_t* hash);
-int kvs_hash_del(hashtable_t* hash, msg_buffer_t* key);
-int kvs_hash_exist(hashtable_t* hash, msg_buffer_t* key);
+int kvs_hash_del(hashtable_t* hash, kvs_str_t* key);
+int kvs_hash_exist(hashtable_t* hash, kvs_str_t* key);
 void kvs_hash_destory(hashtable_t* hash);
 int kvs_hash_create(hashtable_t* hash);
 
@@ -300,8 +291,8 @@ void kvs_fp_uring_wait_all_completions(void);
 int kvs_fp_uring_end(void);
 #endif
 
-void kvs_filter_protocol(msg_buffer_t* tokens, int count, msg_buffer_t** presponse, msg_buffer_t* cmd_resp);
-int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_len);
+void kvs_filter_protocol(kvs_str_t* tokens, int count, kvs_str_t** presponse, kvs_str_t* cmd_resp);
+int kvs_build_response(kvs_str_t** response_ptr, char* content, int content_len);
 
 /* ============== Redis 标准回复字面量（RESP2） ==============
  * 用于把固定的简单字符串/空 bulk/空数组直接拷给客户端。
@@ -315,24 +306,20 @@ int kvs_build_response(msg_buffer_t** response_ptr, char* content, int content_l
 
 /* 直接把已经符合 RESP 协议的字面量原样拷贝到 *response_ptr，
  * 不做任何包装。返回写入字节数（即 literal_len），失败返回 -1。 */
-int kvs_build_response_const(msg_buffer_t** response_ptr, const char* literal, int literal_len);
+int kvs_build_response_const(kvs_str_t** response_ptr, const char* literal, int literal_len);
 
 /* 调用方便宏：编译期算长度，杜绝传错长度。
  * 用法：length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK); */
 #define KVS_REPLY_CONST(presp, lit) \
     kvs_build_response_const((presp), (lit), (int)(sizeof(lit) - 1))
-int kvs_protocol_Execute(msg_buffer_t* tokens, int count, msg_buffer_t** response);
-void flush_buffer_to_file(msg_buffer_t *msg_buffer);
+int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** response);
+void flush_buffer_to_file(kvs_str_t *msg);
 int kvs_protocol_incremental_persistence(char* msg, int length, char** response);
 int kvs_protocol_batch_wrapper(char* msg, int *length, char** response);
 int load_and_replay_commands();
 
 void *kvs_malloc(size_t size);
 void kvs_free(void* ptr);
-int kvs_strcmp(const msg_buffer_t *a, const msg_buffer_t *b);
-/* 与 kvs_strcmp 规则相同，字节不区分大小写（仅用于命令名） */
-int kvs_strcasecmp(const msg_buffer_t *a, const msg_buffer_t *b);
-msg_buffer_t* kvs_sub_cmd_copy(const char* string, int length);
 
 int get_sub_string_totalLength(char* string_head);
 int get_sub_cmd(char** sub_cmd_head, int* sub_cmd_length);

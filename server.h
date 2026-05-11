@@ -24,7 +24,7 @@ typedef int (*RCALLBACK)(int fd);
 
 // 定义响应链表节点结构
 typedef struct response_node {
-    msg_buffer_t* response_ptr;
+    kvs_str_t* response_ptr;
     struct response_node* next;
 } response_node_t;
 
@@ -75,10 +75,10 @@ int kvs_request(struct conn* c, char* buffer, int recv_length);
 /* 🟢 网络层主从：对端是否为主机 IP（实现见 server.c，供 reactor/ntyco 共用，避免重复定义） */
 int peer_is_master_ip(int fd);
 
-void responses_collection_append(responses_collection_t* responses, msg_buffer_t* one);
+void responses_collection_append(responses_collection_t* responses, kvs_str_t* one);
 void responses_collection_clear(responses_collection_t* responses);
 int responses_collection_pack(responses_collection_t* responses, struct conn* c);
-void tokens_clear(msg_buffer_t* tokens, int cmd_count);
+void tokens_clear(kvs_str_t* tokens, int cmd_count);
 int has_pending_data(int fd);
 /* 🟢 全局可读缓冲，定义在 server.c；解析与收包逻辑在同文件 */
 extern recv_buffer_t* ReusableRecvBuffer;

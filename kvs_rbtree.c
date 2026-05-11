@@ -131,9 +131,9 @@ void rbtree_insert(rbtree* T, rbtree_node* z) {
     while (x != T->nil) {
         y = x;
 
-        if (kvs_strcmp(z->key, x->key) < 0) {
+        if (kvs_str_cmp(z->key, x->key) < 0) {
             x = x->left;
-        } else if (kvs_strcmp(z->key, x->key) > 0) {
+        } else if (kvs_str_cmp(z->key, x->key) > 0) {
             x = x->right;
         } else { // Exist
             return;
@@ -145,7 +145,7 @@ void rbtree_insert(rbtree* T, rbtree_node* z) {
     if (y == T->nil) {
         T->root = z;
 
-    } else if (kvs_strcmp(z->key, y->key) < 0) {
+    } else if (kvs_str_cmp(z->key, y->key) < 0) {
         y->left = z;
     } else {
         y->right = z;
@@ -272,14 +272,14 @@ rbtree_node* rbtree_delete(rbtree* T, rbtree_node* z) {
     return y;
 }
 
-rbtree_node* rbtree_search(rbtree* T, msg_buffer_t* key) {
+rbtree_node* rbtree_search(rbtree* T, kvs_str_t* key) {
 
     rbtree_node* node = T->root;
     while (node != T->nil) {
 
-        if (kvs_strcmp(key, node->key) < 0) {
+        if (kvs_str_cmp(key, node->key) < 0) {
             node = node->left;
-        } else if (kvs_strcmp(key, node->key) > 0) {
+        } else if (kvs_str_cmp(key, node->key) > 0) {
             node = node->right;
         } else {
             return node;
@@ -317,9 +317,9 @@ void rbtree_traversal(rbtree* T, rbtree_node* node) {
         rbtree_traversal(T, node->left);
 
 
-        if (node->key && node->key->msgs && node->value && node->value->str && node->value->str->msgs)
-            printf("key:%.*s, value:%.*s\n", node->key->mLength, node->key->msgs,
-                   node->value->str->mLength, node->value->str->msgs);
+        if (node->key && node->key->buf && node->value && node->value->str && node->value->str->buf)
+            printf("key:%.*s, value:%.*s\n", node->key->len, node->key->buf,
+                   node->value->str->len, node->value->str->buf);
 
         rbtree_traversal(T, node->right);
     }
@@ -348,7 +348,7 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
     while ((node = inst->root) != inst->nil) {
         rbtree_node* mini = rbtree_mini(inst, node);
         rbtree_node* cur = rbtree_delete(inst, mini);
-        destory_msg_buffer(cur->key);
+        kvs_str_free(cur->key);
         kvs_free_kv_val(cur->value);
         kvs_free(cur);
     }
@@ -358,7 +358,7 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
 /**
  * @brief SET / SETEX：键存在且未过期返回 1；过期删掉再插入；否则插入新结点
  */
-int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer_t* value, int set_expire) {
+int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
 
@@ -366,14 +366,14 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
     if (set_expire >= 0)
         deadline = kvs_wallclock_ms() + (long long)set_expire;
 
-    rbtree_node* node = rbtree_search(inst, (msg_buffer_t*)key);
+    rbtree_node* node = rbtree_search(inst, (kvs_str_t*)key);
     if (node != inst->nil) {
         kv_val_t *vo = node->value;
         if (vo == NULL)
             return -1;
         if (kvs_expire_is_passed(vo->expire)) {
             rbtree_node* cur = rbtree_delete(inst, node);
-            destory_msg_buffer(cur->key);
+            kvs_str_free(cur->key);
             kvs_free_kv_val(cur->value);
             kvs_free(cur);
         } else {
@@ -381,20 +381,20 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
         }
     }
 
-    msg_buffer_t* kcopy = kvs_sub_cmd_copy(key->msgs, key->mLength);
-    msg_buffer_t* vcopy = kvs_sub_cmd_copy(value->msgs, value->mLength);
+    kvs_str_t* kcopy = kvs_str_new_copy(key->buf, key->len);
+    kvs_str_t* vcopy = kvs_str_new_copy(value->buf, value->len);
     if (kcopy == NULL || vcopy == NULL) {
         if (kcopy)
-            destory_msg_buffer(kcopy);
+            kvs_str_free(kcopy);
         if (vcopy)
-            destory_msg_buffer(vcopy);
+            kvs_str_free(vcopy);
         return -2;
     }
 
     kv_val_t *val_obj = (kv_val_t*)kvs_malloc(sizeof(kv_val_t));
     if (val_obj == NULL) {
-        destory_msg_buffer(kcopy);
-        destory_msg_buffer(vcopy);
+        kvs_str_free(kcopy);
+        kvs_str_free(vcopy);
         return -2;
     }
     val_obj->str = vcopy;
@@ -402,8 +402,8 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
 
     node = (rbtree_node*)kvs_malloc(sizeof(rbtree_node));
     if (node == NULL) {
-        destory_msg_buffer(kcopy);
-        destory_msg_buffer(vcopy);
+        kvs_str_free(kcopy);
+        kvs_str_free(vcopy);
         kvs_free(val_obj);
         return -2;
     }
@@ -415,7 +415,7 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const msg_buffer_t* key, const msg_buffer
     return 0;
 }
 
-int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, const msg_buffer_t* new_value) {
+int kvs_rbtree_mod(kvs_rbtree_t* inst, kvs_str_t* key, const kvs_str_t* new_value) {
     if (inst == NULL || key == NULL || new_value == NULL)
         return -1;
 
@@ -428,22 +428,22 @@ int kvs_rbtree_mod(kvs_rbtree_t* inst, msg_buffer_t* key, const msg_buffer_t* ne
         return -1;
     if (kvs_expire_is_passed(vo->expire)) {
         rbtree_node* cur = rbtree_delete(inst, node);
-        destory_msg_buffer(cur->key);
+        kvs_str_free(cur->key);
         kvs_free_kv_val(cur->value);
         kvs_free(cur);
         return 1;
     }
 
-    msg_buffer_t* vcopy = kvs_sub_cmd_copy(new_value->msgs, new_value->mLength);
+    kvs_str_t* vcopy = kvs_str_new_copy(new_value->buf, new_value->len);
     if (vcopy == NULL)
         return -2;
     if (vo->str)
-        destory_msg_buffer(vo->str);
+        kvs_str_free(vo->str);
     vo->str = vcopy;
     return 0;
 }
 
-msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
+kvs_str_t* kvs_rbtree_get(kvs_rbtree_t* inst, kvs_str_t* key) {
     if (!inst || !key)
         return NULL;
 
@@ -459,7 +459,7 @@ msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
         return NULL;
     if (kvs_expire_is_passed(vo->expire)) {
         rbtree_node* cur = rbtree_delete(inst, node);
-        destory_msg_buffer(cur->key);
+        kvs_str_free(cur->key);
         kvs_free_kv_val(cur->value);
         kvs_free(cur);
         return NULL;
@@ -468,7 +468,7 @@ msg_buffer_t* kvs_rbtree_get(kvs_rbtree_t* inst, msg_buffer_t* key) {
 }
 
 
-int kvs_rbtree_del(kvs_rbtree_t* inst, msg_buffer_t* key) {
+int kvs_rbtree_del(kvs_rbtree_t* inst, kvs_str_t* key) {
     if (!inst || !key)
         return -1;
 
@@ -480,13 +480,13 @@ int kvs_rbtree_del(kvs_rbtree_t* inst, msg_buffer_t* key) {
     }
 
     rbtree_node* cur = rbtree_delete(inst, node);
-    destory_msg_buffer(cur->key);
+    kvs_str_free(cur->key);
     kvs_free_kv_val(cur->value);
     kvs_free(cur);
     return 0;
 }
 
-int kvs_rbtree_exsit(kvs_rbtree_t* inst, msg_buffer_t* key) {
+int kvs_rbtree_exsit(kvs_rbtree_t* inst, kvs_str_t* key) {
     if (!inst || !key)
         return -1;
 
@@ -499,7 +499,7 @@ int kvs_rbtree_exsit(kvs_rbtree_t* inst, msg_buffer_t* key) {
         return 1;
     if (kvs_expire_is_passed(vo->expire)) {
         rbtree_node* cur = rbtree_delete(inst, node);
-        destory_msg_buffer(cur->key);
+        kvs_str_free(cur->key);
         kvs_free_kv_val(cur->value);
         kvs_free(cur);
         return 1;
@@ -540,7 +540,7 @@ static int rbtree_snapshot_inorder_write(rbtree* T, rbtree_node* node, FILE* fil
     {
         kv_val_t *vo = node->value;
         if (node->key && vo != NULL && vo->str != NULL && !kvs_expire_is_passed(vo->expire)
-            && node->key->mLength > 0 && vo->str->mLength > 0) {
+            && node->key->len > 0 && vo->str->len > 0) {
 #if ENABLE_IO_URING_FULL_SNAPSHOT
             (void)file;
             if (kvs_snapshot_append_one_kv_fp_uring(node->key, vo->str) != 0) {
