@@ -358,7 +358,8 @@ void kvs_rbtree_destory(kvs_rbtree_t* inst) {
  * @brief SET / SETEX：键存在且未过期返回 1；过期删掉再插入；否则插入新结点
  * @return 0 成功；1 已存在；-1 参数/内部错误；-2 键或值字符串拷贝无效
  */
-int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
+int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire,
+    kvs_str_t** out_key, kvs_str_t** out_value) {
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
 
@@ -395,6 +396,10 @@ int kvs_rbtree_set(kvs_rbtree_t* inst, const kvs_str_t* key, const kvs_str_t* va
     node->value = val_obj;
 
     rbtree_insert(inst, node);
+    if (out_key)
+        *out_key = node->key;
+    if (out_value)
+        *out_value = val_obj->str;
     return 0;
 }
 

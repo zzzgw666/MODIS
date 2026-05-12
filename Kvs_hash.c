@@ -103,7 +103,8 @@ void kvs_hash_destory(hashtable_t *hash) {
 // ============================================================================
 // SET：插入键值对（完全模仿红黑树的 kvs_rbtree_set）
 // ============================================================================
-int kvs_hash_set(hashtable_t* hash, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
+int kvs_hash_set(hashtable_t* hash, const kvs_str_t* key, const kvs_str_t* value, int set_expire,
+    kvs_str_t** out_key, kvs_str_t** out_value) {
     if (!hash || !key || !value )
         return -1;
 
@@ -145,6 +146,10 @@ int kvs_hash_set(hashtable_t* hash, const kvs_str_t* key, const kvs_str_t* value
     hash->nodes[idx] = new_node;
     hash->count++;
 
+    if (out_key)
+        *out_key = new_node->key;
+    if (out_value)
+        *out_value = new_node->value->str;
     return 0;
 }
 

@@ -56,7 +56,8 @@ void kvs_array_destory(kvs_array_t* inst) {
  * @brief SET / SETEX：键存在且未过期返回 1（不改数据）；过期则删槽再插入；不存在则插入
  * @return 0 成功；1 已存在；<0 错误（-2 键/值字符串拷贝无效）
  */
-int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire) {
+int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* value, int set_expire,
+    kvs_str_t** out_key, kvs_str_t** out_value) {
 
     if (inst == NULL || key == NULL || value == NULL)
         return -1;
@@ -108,6 +109,10 @@ int kvs_array_set(kvs_array_t* inst, const kvs_str_t* key, const kvs_str_t* valu
             inst->table[i].key = kcopy;
             inst->table[i].value = value_obj;
             inst->total++;
+            if (out_key)
+                *out_key = kcopy;
+            if (out_value)
+                *out_value = value_obj->str;
             return 0;
         }
     }

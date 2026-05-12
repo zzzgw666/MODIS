@@ -580,7 +580,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 #if ENABLE_ARRAY
         case KVS_CMD_SET:
 
-            ret = kvs_array_set(&global_array, key, value, -1);
+            ret = kvs_array_set(&global_array, key, value, -1, NULL, NULL);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
@@ -633,7 +633,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
                 break;
             }
             kvs_str_t *val_ex = &tokens[3];
-            ret = kvs_array_set(&global_array, key, val_ex, ttl_ms);
+            ret = kvs_array_set(&global_array, key, val_ex, ttl_ms, NULL, NULL);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
@@ -668,7 +668,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 #if ENABLE_RBTREE
         case KVS_CMD_RSET:
 
-            ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
+            ret = kvs_rbtree_set(&global_rbtree, key, value, -1, NULL, NULL);
             if (ret < 0) {
                 length = kvs_build_response(presponse, "ERROR", 5);
             } else if (ret == 0) {
@@ -724,7 +724,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
                 break;
             }
             kvs_str_t *val_rx = &tokens[3];
-            ret = kvs_rbtree_set(&global_rbtree, key, val_rx, ttl_ms_r);
+            ret = kvs_rbtree_set(&global_rbtree, key, val_rx, ttl_ms_r, NULL, NULL);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
@@ -758,7 +758,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 #if ENABLE_HASH
         case KVS_CMD_HSET:
   
-            ret = kvs_hash_set(&global_hash, key, value, -1);
+            ret = kvs_hash_set(&global_hash, key, value, -1, NULL, NULL);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
@@ -819,7 +819,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
                 break;
             }
             kvs_str_t *val_hx = &tokens[3];
-            ret = kvs_hash_set(&global_hash, key, val_hx, ttl_ms_h);
+            ret = kvs_hash_set(&global_hash, key, val_hx, ttl_ms_h, NULL, NULL);
             if (ret < 0)
                 length = kvs_build_response(presponse, "ERROR", 5);
             else if (ret == 0)
@@ -1517,16 +1517,16 @@ void load_kv_data() {
         int ret = -1;
         switch (g_kvs_config.data_structure) {
             case KVS_DS_RBTREE:
-                ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
+                ret = kvs_rbtree_set(&global_rbtree, key, value, -1, NULL, NULL);
                 break;
             case KVS_DS_ARRAY:
-                ret = kvs_array_set(&global_array, key, value, -1);
+                ret = kvs_array_set(&global_array, key, value, -1, NULL, NULL);
                 break;
             case KVS_DS_HASH:
-                ret = kvs_hash_set(&global_hash, key, value, -1);
+                ret = kvs_hash_set(&global_hash, key, value, -1, NULL, NULL);
                 break;
             default:
-                ret = kvs_rbtree_set(&global_rbtree, key, value, -1);
+                ret = kvs_rbtree_set(&global_rbtree, key, value, -1, NULL, NULL);
                 break;
         }
 
