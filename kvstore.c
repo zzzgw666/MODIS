@@ -2,6 +2,7 @@
 #include "kvs_alloc.h"
 #include "kvs_log.h"
 #include "kvs_rdma_sync.h"
+#include "kvs_vector.h"
 #include "kvstore.h"
 #include <assert.h>
 #include <limits.h>
@@ -37,6 +38,8 @@ extern kvs_rbtree_t global_rbtree;
 #if ENABLE_HASH
 extern kvs_hash_t global_hash;
 #endif
+
+static kvs_vector_collect_t g_kvs_vector_collect;
 
 /**
  * msg: request message
@@ -204,7 +207,7 @@ int kvs_expire_is_passed(long long expire) {
 kvs_str_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"SETEX", 5},
                                 {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"RSETEX", 5},
                                 {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"HSETEX", 5},
-                                {"SYNC", 4}};
+                                {"SETV", 4}, {"SYNC", 4}};
 
 enum {
 
@@ -232,6 +235,7 @@ enum {
     KVS_CMD_HSAVE,
     KVS_CMD_HSETEX,
 
+    KVS_CMD_SETV,
     KVS_CMD_SYNC,
     KVS_CMD_COUNT,
 };
@@ -522,6 +526,26 @@ static int kvs_parse_setex_ttl_seconds(const kvs_str_t *tok, int *out_ms) {
     return 0;
 }
 
+static int kvs_setv_store_kv(const kvs_str_t *key, const kvs_str_t *value,
+    kvs_str_t **out_key, kvs_str_t **out_value) {
+    switch (g_kvs_config.data_structure) {
+#if ENABLE_ARRAY
+    case KVS_DS_ARRAY:
+        return kvs_array_set(&global_array, key, value, -1, out_key, out_value);
+#endif
+#if ENABLE_RBTREE
+    case KVS_DS_RBTREE:
+        return kvs_rbtree_set(&global_rbtree, key, value, -1, out_key, out_value);
+#endif
+#if ENABLE_HASH
+    case KVS_DS_HASH:
+        return kvs_hash_set(&global_hash, key, value, -1, out_key, out_value);
+#endif
+    default:
+        return -1;
+    }
+}
+
 /********************************************************************************************************* */
 int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
     /* tokens 指向连续 kvs_str_t；msgs 可指向复用读缓冲，业务层/存储层在落表时自行深拷贝 */
@@ -561,6 +585,9 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
     }
 
     /* 全局命令（不依赖数据结构，固定索引匹配） */
+    if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SETV]) == 0) {
+        cmd = KVS_CMD_SETV;
+    }
     if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
         cmd = KVS_CMD_SYNC;
     }
@@ -853,6 +880,42 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 #endif
 
 #endif
+
+        case KVS_CMD_SETV: {
+            if (count < 4) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+
+            kvs_str_t *q_key = &tokens[1];
+            kvs_str_t *vec_blob = &tokens[2];
+            kvs_str_t *answer = &tokens[3];
+            float *vec = NULL;
+
+            if (kvs_vector_parse_blob(vec_blob, &vec) != 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+
+            kvs_str_t *out_key = NULL;
+            kvs_str_t *out_value = NULL;
+            ret = kvs_setv_store_kv(q_key, answer, &out_key, &out_value);
+            if (ret < 0) {
+                kvs_free(vec);
+                length = kvs_build_response(presponse, "ERROR", 5);
+            } else if (ret == 0) {
+                if (kvs_vector_collect_push(&g_kvs_vector_collect, vec, out_key, out_value) != 0) {
+                    kvs_free(vec);
+                    length = kvs_build_response(presponse, "ERROR", 5);
+                } else {
+                    length = KVS_REPLY_CONST(presponse, REDIS_REPLY_OK);
+                }
+            } else {
+                kvs_free(vec);
+                length = kvs_build_response(presponse, "EXIST", 5);
+            }
+            break;
+        }
 
         case KVS_CMD_SYNC:
             ret = kvs_replication_sync_fork();
@@ -1350,6 +1413,7 @@ int load_and_replay_commands() {
 
 
 int init_kvengine(void) {
+    kvs_vector_collect_init(&g_kvs_vector_collect);
     // 创建 / 打开增量 AOF 文件；io_uring 与无锁队列由宏/配置独立组合
 #if ENABLE_IO_URING_AOF
     if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
@@ -1550,6 +1614,8 @@ void dest_kvengine(void) {
 #if !ENABLE_IO_URING_AOF
     aof_writer_stop_join();
 #endif
+
+    kvs_vector_collect_destroy(&g_kvs_vector_collect);
 
 #if ENABLE_ARRAY
     kvs_array_destory(&global_array);
