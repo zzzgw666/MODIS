@@ -207,7 +207,7 @@ int kvs_expire_is_passed(long long expire) {
 kvs_str_t command_table[] = {{"SET", 3}, {"GET", 3}, {"DEL", 3}, {"MOD", 3}, {"EXIST", 5}, {"SAVE", 4}, {"SETEX", 5},
                                 {"RSET", 4}, {"RGET", 4}, {"RDEL", 4}, {"RMOD", 4}, {"REXIST", 6}, {"RSAVE", 5}, {"RSETEX", 5},
                                 {"HSET", 4}, {"HGET", 4}, {"HDEL", 4}, {"HMOD", 4}, {"HEXIST", 6}, {"HSAVE", 5}, {"HSETEX", 5},
-                                {"SETV", 4}, {"SYNC", 4}};
+                                {"SETV", 4}, {"GETV", 4}, {"SYNC", 4}};
 
 enum {
 
@@ -236,6 +236,7 @@ enum {
     KVS_CMD_HSETEX,
 
     KVS_CMD_SETV,
+    KVS_CMD_GETV,
     KVS_CMD_SYNC,
     KVS_CMD_COUNT,
 };
@@ -261,6 +262,100 @@ static int kvs_u32_to_dec(char* buf, unsigned n) {
         *buf++ = tmp[i];
     }
     return k;
+}
+
+static int kvs_i32_to_dec(char *buf, int n) {
+    if (n < 0)
+        return -1;
+    return kvs_u32_to_dec(buf, (unsigned)n);
+}
+
+static int kvs_format_similarity4(char *buf, float score) {
+    long scaled = (long)(score * 10000.0f + 0.5f);
+    if (scaled < 0)
+        scaled = 0;
+
+    long whole = scaled / 10000;
+    int frac = (int)(scaled % 10000);
+    int off = 0;
+
+    if (whole > 0) {
+        off += kvs_u32_to_dec(buf + off, (unsigned)whole);
+    } else {
+        buf[off++] = '0';
+    }
+
+    buf[off++] = '.';
+    buf[off++] = (char)('0' + (frac / 1000) % 10);
+    buf[off++] = (char)('0' + (frac / 100) % 10);
+    buf[off++] = (char)('0' + (frac / 10) % 10);
+    buf[off++] = (char)('0' + frac % 10);
+    return off;
+}
+
+static size_t kvs_resp_bulk_wire_len(int content_len) {
+    if (content_len < 0)
+        return 0;
+
+    char lenbuf[16];
+    int lenlen = kvs_i32_to_dec(lenbuf, content_len);
+    if (lenlen <= 0)
+        return 0;
+    return (size_t)(1 + lenlen + 2 + content_len + 2);
+}
+
+static void kvs_resp_write_bulk(char *dst, int *off, const char *content, int content_len) {
+    char lenbuf[16];
+    int lenlen = kvs_i32_to_dec(lenbuf, content_len);
+    if (lenlen <= 0)
+        return;
+
+    dst[(*off)++] = '$';
+    memcpy(dst + *off, lenbuf, (size_t)lenlen);
+    *off += lenlen;
+    dst[(*off)++] = '\r';
+    dst[(*off)++] = '\n';
+    if (content_len > 0 && content != NULL)
+        memcpy(dst + *off, content, (size_t)content_len);
+    *off += content_len;
+    dst[(*off)++] = '\r';
+    dst[(*off)++] = '\n';
+}
+
+static kvs_str_t* kvs_build_resp_array3(const char *score, int score_len,
+    const char *answer, int answer_len, const char *key, int key_len) {
+    if (score == NULL || score_len < 0 || answer_len < 0 || key_len < 0)
+        return NULL;
+    if (answer_len > 0 && answer == NULL)
+        return NULL;
+    if (key_len > 0 && key == NULL)
+        return NULL;
+
+    size_t total = 3 + 2;
+    total += kvs_resp_bulk_wire_len(score_len);
+    total += kvs_resp_bulk_wire_len(answer_len);
+    total += kvs_resp_bulk_wire_len(key_len);
+
+    kvs_str_t *out = (kvs_str_t*)kvs_malloc(sizeof(kvs_str_t));
+    if (out == NULL)
+        return NULL;
+    out->buf = (char*)kvs_malloc(total + 1);
+    if (out->buf == NULL) {
+        kvs_free(out);
+        return NULL;
+    }
+
+    int off = 0;
+    out->buf[off++] = '*';
+    out->buf[off++] = '3';
+    out->buf[off++] = '\r';
+    out->buf[off++] = '\n';
+    kvs_resp_write_bulk(out->buf, &off, score, score_len);
+    kvs_resp_write_bulk(out->buf, &off, answer, answer_len);
+    kvs_resp_write_bulk(out->buf, &off, key, key_len);
+    out->buf[off] = '\0';
+    out->len = off;
+    return out;
 }
 
 
@@ -389,7 +484,11 @@ void kvs_filter_protocol(kvs_str_t* tokens, int count, kvs_str_t** presponse, kv
      * cmd_resp 为空或区间无效时跳过拷贝（禁止解引用 NULL）。
      */
     if (g_kvs_config.appendonly && cmd_resp != NULL && cmd_resp->buf != NULL && cmd_resp->len > 0) {
-        if (!kvs_str_casecmp(&tokens[0], &command_table[0]) || !kvs_str_casecmp(&tokens[0], &command_table[2]) || !kvs_str_casecmp(&tokens[0], &command_table[3]) || !kvs_str_casecmp(&tokens[0], &command_table[6])) {
+        if (!kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SET])
+            || !kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_DEL])
+            || !kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_MOD])
+            || !kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SETEX])
+            || !kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SETV])) {
             cmd_resp_aof = kvs_str_new_copy(cmd_resp->buf, cmd_resp->len);
             if (cmd_resp_aof != NULL) {
                 need_persist = 1;
@@ -587,6 +686,9 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
     /* 全局命令（不依赖数据结构，固定索引匹配） */
     if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SETV]) == 0) {
         cmd = KVS_CMD_SETV;
+    }
+    if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_GETV]) == 0) {
+        cmd = KVS_CMD_GETV;
     }
     if (cmd == -1 && kvs_str_casecmp(&tokens[0], &command_table[KVS_CMD_SYNC]) == 0) {
         cmd = KVS_CMD_SYNC;
@@ -913,6 +1015,57 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
             } else {
                 kvs_free(vec);
                 length = kvs_build_response(presponse, "EXIST", 5);
+            }
+            break;
+        }
+
+        case KVS_CMD_GETV: {
+            if (count < 2) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+
+            float query[KVS_VECTOR_DIM];
+            if (kvs_vector_decode_blob(&tokens[1], query) != 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+
+            float best_score = 0.0f;
+            kvs_vector_node_t *best = NULL;
+            if (kvs_vector_collect_best_match(&g_kvs_vector_collect, query, &best_score, &best) != 0
+                || best_score <= 0.5f) {
+                length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
+                break;
+            }
+
+            char score_buf[16];
+            int score_len = kvs_format_similarity4(score_buf, best_score);
+            if (score_len <= 0) {
+                length = kvs_build_response(presponse, "ERROR", 5);
+                break;
+            }
+
+            const char *answer = "";
+            int answer_len = 0;
+            if (best->value != NULL) {
+                answer = best->value->buf;
+                answer_len = best->value->len;
+            }
+
+            const char *match_key = "";
+            int match_key_len = 0;
+            if (best->key != NULL) {
+                match_key = best->key->buf;
+                match_key_len = best->key->len;
+            }
+
+            *presponse = kvs_build_resp_array3(score_buf, score_len, answer, answer_len,
+                match_key, match_key_len);
+            if (*presponse == NULL) {
+                length = -1;
+            } else {
+                length = (*presponse)->len;
             }
             break;
         }

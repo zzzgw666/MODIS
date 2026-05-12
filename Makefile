@@ -14,7 +14,7 @@ FLAGS = -g \
         -I ./NtyCo/core/ \
         -I ./ReplicaSync \
         -L ./NtyCo/ \
-        -lntyco -lpthread -luring -ldl \
+        -lntyco -lpthread -luring -ldl -lm \
         -lrdmacm -libverbs
 
 ifeq ($(USE_JEMALLOC),1)

@@ -15,7 +15,7 @@ kvs_str_t *kvs_str_new_copy(const char *string, int length)
 	kvs_str_t *res = (kvs_str_t *)kvs_malloc(sizeof(kvs_str_t));
 	res->buf = (char *)kvs_malloc((size_t)length);
 	res->len = length;
-	strncpy(res->buf, string, (size_t)length);
+	memcpy(res->buf, string, (size_t)length);
 	return res;
 }
 

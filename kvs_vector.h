@@ -21,7 +21,10 @@ void kvs_vector_collect_init(kvs_vector_collect_t *collect);
 void kvs_vector_collect_destroy(kvs_vector_collect_t *collect);
 
 int kvs_vector_parse_blob(const kvs_str_t *blob, float **out_vec);
+int kvs_vector_decode_blob(const kvs_str_t *blob, float *out_vec);
 int kvs_vector_collect_push(kvs_vector_collect_t *collect, float *vector,
 	kvs_str_t *key, kvs_str_t *value);
+int kvs_vector_collect_best_match(const kvs_vector_collect_t *collect, const float *query,
+	float *out_score, kvs_vector_node_t **out_node);
 
 #endif
