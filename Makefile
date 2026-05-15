@@ -10,12 +10,24 @@ JEMALLOC_LIB_DIR ?=
 # -I: 指定头文件搜索路径
 # -L: 指定库文件搜索路径
 # -l: 指定要链接的库
+# ⭐ embedding 文本转向量（bge-small-zh-v1.5 + ONNX Runtime）
+EMBEDDING_DIR = ./embedding
+EMBEDDING_INC  = -I$(EMBEDDING_DIR) -I$(EMBEDDING_DIR)/onnxruntime/include
+EMBEDDING_LIB  = -L$(EMBEDDING_DIR) -L$(EMBEDDING_DIR)/onnxruntime/lib
+EMBEDDING_LINK = -ltokenizers_c -lonnxruntime
+EMBEDDING_RPATH = -Wl,-rpath,$(EMBEDDING_DIR)/onnxruntime/lib
+
 FLAGS = -g \
+        -I. \
         -I ./NtyCo/core/ \
         -I ./ReplicaSync \
+        $(EMBEDDING_INC) \
         -L ./NtyCo/ \
+        $(EMBEDDING_LIB) \
         -lntyco -lpthread -luring -ldl -lm \
-        -lrdmacm -libverbs
+        -lrdmacm -libverbs \
+        $(EMBEDDING_LINK) \
+        $(EMBEDDING_RPATH)
 
 ifeq ($(USE_JEMALLOC),1)
 FLAGS += -DUSE_JEMALLOC -ljemalloc
@@ -26,7 +38,8 @@ endif
 
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c kvs_vector.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
-       kvs_rdma_sync.c kvs_config.c kvs_log.c kvs_str.c kvs_alloc.c kvobj.c
+       kvs_rdma_sync.c kvs_config.c kvs_log.c kvs_str.c kvs_alloc.c kvobj.c \
+       embedding/kvs_embedding.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c
@@ -127,6 +140,6 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
+	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
 		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp

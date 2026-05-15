@@ -4,6 +4,9 @@
 #include "kvs_rdma_sync.h"
 #include "kvs_vector.h"
 #include "kvstore.h"
+
+/* ⭐ embedding：文本转向量（C 实现，替代第三方传向量） */
+#include "embedding/kvs_embedding.h"
 #include <assert.h>
 #include <limits.h>
 #include <stdlib.h>
@@ -984,17 +987,18 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 #endif
 
         case KVS_CMD_SETV: {
-            if (count < 4) {
+            /* ⭐【改造】SETV <key> <value> —— 向量由服务端 C 实现从 key 文本生成 */
+            if (count < 3) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
 
             kvs_str_t *q_key = &tokens[1];
-            kvs_str_t *vec_blob = &tokens[2];
-            kvs_str_t *answer = &tokens[3];
-            float *vec = NULL;
+            kvs_str_t *answer = &tokens[2];
 
-            if (kvs_vector_parse_blob(vec_blob, &vec) != 0) {
+            /* ⭐ 调用 C 实现的 embedding 将 key 文本转为 512 维向量 */
+            float *vec = kvs_embedding_text_to_vec(q_key->buf, q_key->len);
+            if (vec == NULL) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
@@ -1020,24 +1024,33 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
         }
 
         case KVS_CMD_GETV: {
+            /* ⭐【改造】GETV <key> —— 向量由服务端 C 实现从 key 文本生成 */
             if (count < 2) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
 
-            float query[KVS_VECTOR_DIM];
-            if (kvs_vector_decode_blob(&tokens[1], query) != 0) {
+            kvs_str_t *q_key = &tokens[1];
+
+            /* ⭐ 调用 C 实现的 embedding 将 key 文本转为查询向量 */
+            float *query = kvs_embedding_text_to_vec(q_key->buf, q_key->len);
+            if (query == NULL) {
                 length = kvs_build_response(presponse, "ERROR", 5);
                 break;
             }
 
             float best_score = 0.0f;
             kvs_vector_node_t *best = NULL;
-            if (kvs_vector_collect_best_match(&g_kvs_vector_collect, query, &best_score, &best) != 0
-                || best_score <= 0.5f) {
+            int match_ret = kvs_vector_collect_best_match(&g_kvs_vector_collect, query, &best_score, &best);
+            kvs_free(query); /* ⭐ 查询向量用完即释放 */
+
+            if (match_ret != 0 || best_score <= 0.6f) {
+                KVS_LOGI("kvs_protocol_Execute", "best_score(not pass): %f\n", best_score);
+                // printf("best_score(not pass): %f",best_score);
                 length = KVS_REPLY_CONST(presponse, REDIS_REPLY_NIL);
                 break;
             }
+             KVS_LOGI("kvs_protocol_Execute", "best_score: %f\n", best_score);
 
             char score_buf[16];
             int score_len = kvs_format_similarity4(score_buf, best_score);
@@ -1567,6 +1580,11 @@ int load_and_replay_commands() {
 
 int init_kvengine(void) {
     kvs_vector_collect_init(&g_kvs_vector_collect);
+
+    /* ⭐ 初始化 embedding 模型（bge-small-zh-v1.5 + ONNX Runtime） */
+    if (kvs_embedding_init() != 0) {
+        KVS_LOGW("Init", "embedding 模型初始化失败，SETV/GETV 将不可用");
+    }
     // 创建 / 打开增量 AOF 文件；io_uring 与无锁队列由宏/配置独立组合
 #if ENABLE_IO_URING_AOF
     if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
@@ -1769,6 +1787,9 @@ void dest_kvengine(void) {
 #endif
 
     kvs_vector_collect_destroy(&g_kvs_vector_collect);
+
+    /* ⭐ 释放 embedding 模型资源 */
+    kvs_embedding_destroy();
 
 #if ENABLE_ARRAY
     kvs_array_destory(&global_array);
