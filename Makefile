@@ -11,11 +11,13 @@ JEMALLOC_LIB_DIR ?=
 # -L: 指定库文件搜索路径
 # -l: 指定要链接的库
 # ⭐ embedding 文本转向量（bge-small-zh-v1.5 + ONNX Runtime）
+# ⭐ embedding 文本转向量（bge-small-zh-v1.5 + ONNX Runtime）
+# 目录结构：deps/ (onnxruntime, libtokenizers_c, tokenizers_c.h) + models/ (模型+分词器)
 EMBEDDING_DIR = ./embedding
-EMBEDDING_INC  = -I$(EMBEDDING_DIR) -I$(EMBEDDING_DIR)/onnxruntime/include
-EMBEDDING_LIB  = -L$(EMBEDDING_DIR) -L$(EMBEDDING_DIR)/onnxruntime/lib
+EMBEDDING_INC  = -I$(EMBEDDING_DIR)/deps/include -I$(EMBEDDING_DIR)/deps/onnxruntime/include
+EMBEDDING_LIB  = -L$(EMBEDDING_DIR)/deps/lib -L$(EMBEDDING_DIR)/deps/onnxruntime/lib
 EMBEDDING_LINK = -ltokenizers_c -lonnxruntime
-EMBEDDING_RPATH = -Wl,-rpath,$(EMBEDDING_DIR)/onnxruntime/lib
+EMBEDDING_RPATH = -Wl,-rpath,$(EMBEDDING_DIR)/deps/onnxruntime/lib
 
 FLAGS = -g \
         -I. \

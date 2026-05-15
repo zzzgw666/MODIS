@@ -20,8 +20,8 @@
 #include <string.h>
 
 /* 模型文件路径（相对于进程工作目录） */
-#define EMBEDDING_MODEL_PATH     "embedding/bge-small-zh-v1.5.onnx"
-#define EMBEDDING_TOKENIZER_PATH "embedding/tokenizer.json"
+#define EMBEDDING_MODEL_PATH     "embedding/models/bge-small-zh-v1.5.onnx"
+#define EMBEDDING_TOKENIZER_PATH "embedding/models/tokenizer.json"
 
 /* ONNX Runtime 全局句柄 */
 static const OrtApi  *g_ort_api = NULL;
