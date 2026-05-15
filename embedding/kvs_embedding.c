@@ -61,7 +61,7 @@ int kvs_embedding_init(void) {
         g_ort_env = NULL;
         return -1;
     }
-    st = g_ort_api->SetIntraOpNumThreads(so, 1);
+    st = g_ort_api->SetIntraOpNumThreads(so, 3);
     if (st != NULL)
         g_ort_api->ReleaseStatus(st);
     st = g_ort_api->CreateSession(g_ort_env,

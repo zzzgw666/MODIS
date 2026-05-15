@@ -53,6 +53,7 @@ HIREDIS_CLIENT_SRCS     = hiredis_client.c
 SAVE_TEST_CLIENT_SRCS   = save_test_client.c
 REDIS_SINGLE_SEND_CLIENT_SRCS = redis_single_send_client.c
 REDIS_BATCH_SEND_CLIENT_SRCS  = redis_batch_send_client.c
+SETV_BENCH_SRCS   = setv_bench_client.c
 # 最终生成的目标文件名
 TARGET = kvstore
 
@@ -69,12 +70,13 @@ HIREDIS_CLIENT     = hiredis_client
 SAVE_TEST_CLIENT   = save_test_client
 REDIS_SINGLE_SEND_CLIENT = redis_single_send_client
 REDIS_BATCH_SEND_CLIENT  = redis_batch_send_client
+SETV_BENCH  = setv_bench_client
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
 # 默认目标 "all"，执行 `make` 时会运行这个
 # 先编译 SUBDIR，然后编译 TARGET，最后编译各客户端
-all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT)
+all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH)
 
 # 如何构建子目录 (SUBDIR)
 # $@ 代表目标名，即 ./NtyCo/
@@ -131,6 +133,10 @@ $(HIREDIS_CLIENT): $(HIREDIS_CLIENT_SRCS)
 $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 	$(CC) -o $@ $^
 
+# 如何构建 setv_bench_client（SETV QPS 压测）
+$(SETV_BENCH): $(SETV_BENCH_SRCS)
+	$(CC) -o $@ $^
+
 # 通用规则（模式规则）：如何从 .c 文件生成 .o 文件
 # %.o: %.c 匹配所有 .o 和 .c 的文件对
 # -c: 只编译，不链接
@@ -142,6 +148,6 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) \
+	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
 		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp
