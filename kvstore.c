@@ -1043,7 +1043,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
             kvs_vector_node_t *best = NULL;
             int match_ret = kvs_vector_collect_best_match(&g_kvs_vector_collect, query, &best_score, &best);
             kvs_free(query); /* ⭐ 查询向量用完即释放 */
-
+            
             if (match_ret != 0 || best_score <= 0.6f) {
                 KVS_LOGI("kvs_protocol_Execute", "best_score(not pass): %f\n", best_score);
                 // printf("best_score(not pass): %f",best_score);

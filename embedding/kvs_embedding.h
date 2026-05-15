@@ -25,7 +25,7 @@ void kvs_embedding_destroy(void);
  * 将长度为 text_len 的文本 text 转换为 512 维 L2 归一化向量。
  * 返回 kvs_malloc 分配的 float*（调用方负责 kvs_free），失败返回 NULL。
  *
- * 注意：text 不需要 '\\0' 结尾，内部会做临时拷贝。
+ * 注意：text 不需要 '\\0' 结尾，内部会先做预处理再分词。
  */
 float *kvs_embedding_text_to_vec(const char *text, int text_len);
 

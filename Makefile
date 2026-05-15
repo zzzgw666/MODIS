@@ -41,7 +41,7 @@ endif
 # 主程序的源文件列表
 SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c kvs_vector.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
        kvs_rdma_sync.c kvs_config.c kvs_log.c kvs_str.c kvs_alloc.c kvobj.c \
-       embedding/kvs_embedding.c
+       embedding/kvs_embedding.c embedding/kvs_text_preprocess.c
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c

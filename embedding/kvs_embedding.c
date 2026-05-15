@@ -9,6 +9,7 @@
  * ===================================================================== */
 
 #include "kvs_embedding.h"
+#include "kvs_text_preprocess.h"
 
 #include "kvs_alloc.h"
 #include "kvs_log.h"
@@ -118,22 +119,24 @@ void kvs_embedding_destroy(void) {
     KVS_LOGN("Embedding", "资源已释放");
 }
 
+
 /* ---- 核心：文本 → 512 维归一化向量 ---- */
 float *kvs_embedding_text_to_vec(const char *text, int text_len) {
     if (!g_embedding_ready || text == NULL || text_len <= 0)
         return NULL;
 
-    /* 临时构造 '\\0' 结尾的 C 字符串供 tokenizer 使用 */
-    char *tmp = (char *)kvs_malloc((size_t)text_len + 1);
-    if (tmp == NULL)
+    /* 预处理：去除标点、多余空格、换行等格式噪声，保留核心语义字符 */
+    int clean_len = 0;
+    char *clean_text = kvs_text_preprocess(text, text_len, &clean_len);
+    if (clean_text == NULL || clean_len == 0) {
+        kvs_free(clean_text);
         return NULL;
-    memcpy(tmp, text, (size_t)text_len);
-    tmp[text_len] = '\0';
+    }
 
     /* 1. 分词 */
     size_t seq_len = 0;
-    int64_t *input_ids = tokenizer_encode(g_tokenizer, tmp, &seq_len);
-    kvs_free(tmp);
+    int64_t *input_ids = tokenizer_encode(g_tokenizer, clean_text, &seq_len);
+    kvs_free(clean_text);
     if (input_ids == NULL || seq_len == 0)
         return NULL;
 
