@@ -35,7 +35,6 @@ make
 | KVStore | echo     | N/A             | ECHO        | 200000 | 13082.16 |
 | KVStore | 关持久化 | 关闭            | SET/MOD/DEL | 200000 | 12316.79 |
 | KVStore | 开持久化 | fwrite          | SET/MOD/DEL | 200000 | 10611.21 |
-| KVStore | 开持久化 | io_uring        | SET/MOD/DEL | 200000 | 10332.18 |
 | KVStore | 开持久化 | 无锁队列+fwrite | SET/MOD/DEL | 200000 | 12042.39 |
 | Redis   | 关 AOF   | 关闭            | SET/DEL     | 200000 |  9864.36 |
 | Redis   | 开 AOF   | AOF             | SET/DEL     | 200000 |  9549.73 |
@@ -46,21 +45,21 @@ make
 
 压测命令：
 
-> **redis-benchmark -h 127.0.0.1 -p 2000 -n 1000000 -r 10000000 -c 1000 -P 10 SET rand_int rand_int**
+> redis-benchmark -h 127.0.0.1 -p 2000 -n 1000000 -r 1000000 -c 50 -P 10 SET __rand_int__ __rand_int__
 
 开增量持久化：
 
 | 系统    | qps       |
 | ------- | --------- |
-| KVStore | 470366.91 |
-| Redis   | 439947.22 |
+| KVStore | 671140.94 |
+| Redis   | 503018.09 |
 
 不开增量持久化：
 
 | 系统    | qps       |
 | ------- | --------- |
-| KVStore | 718390.81 |
-| Redis   | 591016.56 |
+| KVStore | 772200.81 |
+| Redis   | 652741.56 |
 
 ### 2) 全量持久化（SAVE）对业务吞吐的影响（固定 100 万条 SET
 
