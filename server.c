@@ -11,14 +11,19 @@ int g_replica_slave_fd = -1;
 recv_buffer_t* ReusableRecvBuffer;
 struct conn conn_list[CONNECTION_SIZE] = {0};
 
+
 void clean_conn_list_recv(struct conn* c) {
-    // struct conn* c = &conn_list[fd];
-    if (c->rbuffer != NULL) {
-        kvs_free(c->rbuffer);
+
+    if(c->rbuffer == NULL)
+        return;
+
+    if(c->rbuffer == ReusableRecvBuffer){
+        //如果是公共的就直接归还
+        c->rbuffer = NULL;
+    }else{
+        free_recv_buffer(c->rbuffer);
         c->rbuffer = NULL;
     }
-    c->alloc_rlength = 0;
-    c->used_rlength = 0;
 }
 
 void clean_conn_list_send(struct conn* c) {
@@ -181,21 +186,41 @@ int has_pending_data(int fd) {
 
 // --- 补充和修正的 init_recv_buffer 函数 ---
 /* 🟢 无参数；与 reactor_start 中调用一致 */
-int init_recv_buffer(void) {
-    if (ReusableRecvBuffer != NULL)
-        return 0;
+recv_buffer_t* alloc_recv_buffer(int alloc_size) {
     // 1. 分配 recv_buffer_t 结构体本身
-    ReusableRecvBuffer = (recv_buffer_t*)kvs_malloc(sizeof(struct recv_buffer_s));
+    recv_buffer_t* buf = (recv_buffer_t*)kvs_malloc(sizeof(struct recv_buffer_s));
 
     // 2. 分配实际的缓冲区内存
-    ReusableRecvBuffer->buffer = (char*)kvs_malloc(g_kvs_config.recv_chunk);
+    buf->buffer = (char*)kvs_malloc(alloc_size);
 
     // 3. 初始化结构体成员
-    ReusableRecvBuffer->actual_length = g_kvs_config.recv_chunk; // 初始容量就是 RECV_CHUNK
-    ReusableRecvBuffer->used_length = 0;                         // 刚开始使用，已用长度为0
+    buf->actual_length = alloc_size; // 初始容量就是 RECV_CHUNK
+    buf->used_length = 0;                         // 刚开始使用，已用长度为0
+    buf->next_parsing_pos = buf->buffer;
 
-    return 0; // 返回0表示成功
+    return buf; // 返回0表示成功
 }
+
+void free_recv_buffer(recv_buffer_t * buf){
+    kvs_free(buf->buffer);
+    kvs_free(buf);
+}
+
+
+recv_buffer_t* Borrow_ReusableRecvBuffer(){
+
+    if(ReusableRecvBuffer == NULL){
+        //发现公共缓冲用完了，被其他客户端私有化了，那就再申请个新的
+        recv_buffer_t* buf = alloc_recv_buffer(g_kvs_config.recv_chunk);
+        ReusableRecvBuffer = buf;
+        return buf;
+    }else{
+        return ReusableRecvBuffer;
+    }
+}
+
+
+
 
 // --- 补充的 recv_buffer_reallocate 扩容函数 ---
 void recv_buffer_Expand(recv_buffer_t* msg) {
@@ -239,6 +264,19 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
     msg->actual_length = new_capacity; // 更新实际分配的容量
 }
 
+void resetReusableRecvBuf(struct conn* c) {
+    if (c->rbuffer == ReusableRecvBuffer) {
+        /* 当前用的是公共缓冲：判定是否需要私有化 */
+        if (c->rbuffer->used_length != 0 || c->rbuffer->actual_length != g_kvs_config.recv_chunk) {
+            /* 还有半包残留，或缓冲已被扩容 → 私有化 */
+            ReusableRecvBuffer = NULL;
+        } else {
+            /* 完整消费且尺寸未变 → 归还公共池 */
+            c->rbuffer = NULL;
+        }
+    }
+    /* 已经是私有缓冲：不做任何事，ReusableRecvBuffer 保持不变 */
+}
 
 static void echo_response(kvs_str_t** tokens, int count, kvs_str_t** presponse) {
     * presponse = kvs_malloc(sizeof(kvs_str_t));
@@ -256,7 +294,9 @@ int processInputBuffer(struct conn* c) {
 
     responses_collection_t responses = {0};
 
-    if (ReusableRecvBuffer == NULL || ReusableRecvBuffer->used_length <= 0) {
+    recv_buffer_t* recvBuf = c->rbuffer;
+
+    if (recvBuf == NULL || recvBuf->used_length <= 0) {
         responses_collection_clear(&responses);
         return 0;
     }
@@ -265,19 +305,19 @@ int processInputBuffer(struct conn* c) {
     if (g_kvs_config.server_raw_echo) {
         clean_conn_list_send(c);
 
-        int n = ReusableRecvBuffer->used_length;
+        int n = recvBuf->used_length;
         if (n > 0) {
             /* 原地回发复用读缓冲：这里直接 send 循环，尽量一次发完，避免任何拷贝 */
             int sent = 0;
             while (sent < n) {
                 int need = n - sent;
-                ssize_t wn = send(c->fd, ReusableRecvBuffer->buffer + sent, (size_t)need, 0);
+                ssize_t wn = send(c->fd, recvBuf->buffer + sent, (size_t)need, 0);
                 if (wn <= 0) {
                     if (errno == EINTR)
                         continue;
                     if (errno == EAGAIN || errno == EWOULDBLOCK) {
                         /* 内核写缓冲满：把进度挂到 conn 上，交给 EPOLLOUT 续发 */
-                        c->wbuffer = ReusableRecvBuffer->buffer;
+                        c->wbuffer = recvBuf->buffer;
                         c->wlength = n;
                         c->send_length = sent;
                         break;
@@ -291,7 +331,7 @@ int processInputBuffer(struct conn* c) {
 
             /* 若已发完（没有挂起续发），则此轮消费完复用读缓冲 */
             if (sent >= n) {
-                ReusableRecvBuffer->used_length = 0;
+                recvBuf->used_length = 0;
             }
         }
         responses_collection_clear(&responses);
@@ -299,7 +339,7 @@ int processInputBuffer(struct conn* c) {
         return 0;
     }
 
-    char* iter = ReusableRecvBuffer->buffer;
+    char* iter = recvBuf->buffer;
 
     int iter_length = 1;
 
@@ -317,10 +357,10 @@ int processInputBuffer(struct conn* c) {
         i += (count);                        \
     } while(0)
 
-    ReusableRecvBuffer->next_parsing_pos = ReusableRecvBuffer->buffer;
+    recvBuf->next_parsing_pos = recvBuf->buffer;
 
 
-    while (iter_length <= ReusableRecvBuffer->used_length) {
+    while (iter_length <= recvBuf->used_length) {
 
         if (*iter != '*') {
             //✅格式错误处理
@@ -330,12 +370,12 @@ int processInputBuffer(struct conn* c) {
         int cmd_count = 0;
         while (1) {
 
-            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+            ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
             
             if (*iter >= '0' && *iter <= '9') {
                 cmd_count = cmd_count * 10 + (*iter - '0');
             } else if (*iter == '\r') {
-                 ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+                 ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
                 break;
             }else{
                 //✅格式错误处理
@@ -355,7 +395,7 @@ int processInputBuffer(struct conn* c) {
 
         for (int i = 0; i < cmd_count; i++) {
             /* ✅ *3\r\n 结束后 iter 指向 '\n'，必须先跳过才能到下一个 '$' */
-            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+            ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
 
             if (*iter != '$') {
                 //✅格式错误处理
@@ -365,12 +405,12 @@ int processInputBuffer(struct conn* c) {
             int str_len = 0;
 
             while (1) {
-                ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+                ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
 
                 if (*iter >= '0' && *iter <= '9') {
                     str_len = str_len * 10 + (*iter - '0');
                 } else if (*iter == '\r') {
-                    ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+                    ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
                     break;
                 }else{
                     //✅格式错误处理
@@ -388,13 +428,13 @@ int processInputBuffer(struct conn* c) {
                  goto parsing_error;
             }
 
-            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+            ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
 
             /*
              * 关键修复：半包时必须先判断 payload + "\r\n" 是否都在缓冲区里，
              * 否则 memcpy 会越界读（之前是 memcpy 后才 ITER_CHECK(str_len)）。
              */
-            int avail = ReusableRecvBuffer->used_length - iter_length + 1;
+            int avail = recvBuf->used_length - iter_length + 1;
             if (avail < str_len + 2) {
                 goto parsing_complete;
             }
@@ -402,7 +442,7 @@ int processInputBuffer(struct conn* c) {
             tokens[i].len = str_len;
             tokens[i].buf = iter;
 
-            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, str_len);
+            ITER_CHECK(iter, iter_length, recvBuf->used_length, str_len);
             //此时在\r上
 
             if (*iter != '\r') {
@@ -410,7 +450,7 @@ int processInputBuffer(struct conn* c) {
                  goto parsing_error;
             }
 
-            ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+            ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
 
             if (*iter != '\n') {
                 //✅格式错误处理
@@ -426,8 +466,8 @@ int processInputBuffer(struct conn* c) {
          * 长度 = iter - next_parsing_pos + 1，与 AOF/语义一致，勿改成 iter - start（会少 1 字节）。
          */
         kvs_str_t cmd_string;
-        cmd_string.buf = ReusableRecvBuffer->next_parsing_pos;
-        cmd_string.len = (int)(iter - ReusableRecvBuffer->next_parsing_pos) + 1;
+        cmd_string.buf = recvBuf->next_parsing_pos;
+        cmd_string.len = (int)(iter - recvBuf->next_parsing_pos) + 1;
         kvs_filter_protocol(tokens, cmd_count, &single_response, &cmd_string);
  
         tokens_clear(tokens, cmd_count);
@@ -445,9 +485,9 @@ int processInputBuffer(struct conn* c) {
         }
 
         //更新下一个最新需要解析命令的开始的位置
-        ReusableRecvBuffer->next_parsing_pos = iter + 1;
+        recvBuf->next_parsing_pos = iter + 1;
 
-        ITER_CHECK(iter, iter_length, ReusableRecvBuffer->used_length, 1);
+        ITER_CHECK(iter, iter_length, recvBuf->used_length, 1);
     }
 
 parsing_complete:
@@ -455,11 +495,11 @@ parsing_complete:
     /*******************🟢 主机：若已与从机建立 TCP 长连接，则把本次已成功解析的整段数据批量转发给从机******************************** */
 
     /* 🟢 主机：若已与从机建立 TCP 长连接，则把本次已成功解析的整段数据批量转发给从机
-     * 发送区间：[ReusableRecvBuffer->buffer, ReusableRecvBuffer->next_parsing_pos)
+     * 发送区间：[recvBuf->buffer, recvBuf->next_parsing_pos)
      */
     if (g_kvs_config.rep_sync == KVS_REP_SYNC_TCP && g_kvs_config.replica_is_master && g_replica_slave_fd > 0) {
-        char* send_start = ReusableRecvBuffer->buffer;
-        int raw_len = (int)(ReusableRecvBuffer->next_parsing_pos - ReusableRecvBuffer->buffer);
+        char* send_start = recvBuf->buffer;
+        int raw_len = (int)(recvBuf->next_parsing_pos - recvBuf->buffer);
         if (raw_len > 0) {
             int sent = 0;
             while (sent < raw_len) {
@@ -490,16 +530,16 @@ parsing_complete:
 
     // 标签：随便起名，后面加冒号
     /* ✅ 已消费 [buffer, iter)，尾部半包挪到缓冲区首，避免下次重复解析/无限增长 */
-    int consumed = (int)(ReusableRecvBuffer->next_parsing_pos - ReusableRecvBuffer->buffer);
-    int remaining = ReusableRecvBuffer->used_length - consumed;
+    int consumed = (int)(recvBuf->next_parsing_pos - recvBuf->buffer);
+    int remaining = recvBuf->used_length - consumed;
     if (remaining < 0)
         remaining = 0;
-    if (remaining > 0 && consumed > 0 && iter > ReusableRecvBuffer->buffer)
-        memmove(ReusableRecvBuffer->buffer, ReusableRecvBuffer->next_parsing_pos, (size_t)remaining);
-    ReusableRecvBuffer->used_length = remaining;
+    if (remaining > 0 && consumed > 0 && iter > recvBuf->buffer)
+        memmove(recvBuf->buffer, recvBuf->next_parsing_pos, (size_t)remaining);
+    recvBuf->used_length = remaining;
 
     // if(remaining){
-    //     KVS_LOGD("server.c processInputBuffer", "remaining: %d, %.*s\n", remaining, remaining, ReusableRecvBuffer->buffer);
+    //     KVS_LOGD("server.c processInputBuffer", "remaining: %d, %.*s\n", remaining, remaining, recvBuf->buffer);
     // }
 
     if (responses.total_length > 0) {
@@ -512,41 +552,44 @@ parsing_complete:
 
 parsing_error:
 
-    ReusableRecvBuffer->used_length = 0;
-    ReusableRecvBuffer->next_parsing_pos = ReusableRecvBuffer->buffer;
+    recvBuf->used_length = 0;
+    recvBuf->next_parsing_pos = recvBuf->buffer;
     responses_collection_clear(&responses);
     tokens_clear(tokens, 10);
     return -1;
 }
 
-/* 🟢 收包写入公共 ReusableRecvBuffer（reactor / NtyCo 共用）
+/* 🟢 收包写入公共 recvBuf（reactor / NtyCo 共用）
  * 返回值：>0 本次读到字节；0 本轮无可读（非阻塞/EAGAIN 等，连接仍有效）；
  *        -1 recv 错误或缓冲未初始化；-2 对端正常关连接（recv 返回 0）
  */
 int recv_all(struct conn* c) {
-    if (ReusableRecvBuffer == NULL || c == NULL || c->fd < 0)
+
+    recv_buffer_t* buf = c->rbuffer;
+    
+    if (buf == NULL || c == NULL || c->fd < 0)
         return -1;
 
     int recv_len = 0;
 
-    // if(ReusableRecvBuffer->used_length){
-    //     KVS_LOGD("recv_all", "used_length: %d , ReusableRecvBuffer->buffer: %.*s\n", ReusableRecvBuffer->used_length, ReusableRecvBuffer->used_length, ReusableRecvBuffer->buffer);
+    // if(buf->used_length){
+    //     KVS_LOGD("recv_all", "used_length: %d , buf->buffer: %.*s\n", buf->used_length, buf->used_length, buf->buffer);
     // }
     for (;;) {
         if (!has_pending_data(c->fd))
             break;
 
-        recv_buffer_Expand(ReusableRecvBuffer);
+        recv_buffer_Expand(buf);
 
         /* ✅ 必须 recv 到 buffer+used_length，否则每轮覆盖缓冲区开头，数据全错 */
-        int space = ReusableRecvBuffer->actual_length - ReusableRecvBuffer->used_length;
+        int space = buf->actual_length - buf->used_length;
         if (space <= 0)
             break;
         int ask = g_kvs_config.recv_chunk;
         if (ask > space)
             ask = space;
 
-        char* dest = ReusableRecvBuffer->buffer + ReusableRecvBuffer->used_length;
+        char* dest = buf->buffer + buf->used_length;
 
         ssize_t n = recv(c->fd, dest, (size_t)ask, 0);
 
@@ -561,7 +604,7 @@ int recv_all(struct conn* c) {
             KVS_LOGW_ERRNO("Server", "recv error");
             return -1;
         }
-        ReusableRecvBuffer->used_length += (int)n;
+        buf->used_length += (int)n;
         recv_len += (int)n;
     }
     return recv_len;

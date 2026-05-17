@@ -141,6 +141,11 @@ int recv_cb(int fd) {
     // if(ReusableRecvBuffer->used_length){
     //     printf("%.*s",ReusableRecvBuffer->used_length,ReusableRecvBuffer->buffer);
     // }
+
+    if(c->rbuffer == NULL){
+        c->rbuffer = Borrow_ReusableRecvBuffer();
+    }
+
     int recv_len = recv_all(c);
 
     if (recv_len <= 0) {
@@ -155,6 +160,8 @@ int recv_cb(int fd) {
         epoll_clean_conn(fd);
         return -1;
     }
+
+    resetReusableRecvBuf(c);
 
     if (c->wbuffer != NULL && c->wlength > 0 && c->send_length < c->wlength) {
         // set_event(fd, EPOLLIN | EPOLLOUT, 0);
@@ -286,11 +293,6 @@ int reactor_start(unsigned short port) {
     signal(SIGINT, reactor_stop_signal_handler);
     signal(SIGTERM, reactor_stop_signal_handler);
     /* ============================================================= */
-    /* 可复用读缓冲：主循环前初始化一次，避免在 recv_cb 里首次访问时再分配 */
-    if (init_recv_buffer() != 0) {
-        KVS_LOGW("Reactor", "init_recv_buffer failed");
-        return -1;
-    }
 
     while (g_reactor_running) { // mainloop
 

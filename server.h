@@ -35,12 +35,19 @@ typedef struct responses_collection {
     int total_length;
 } responses_collection_t;
 
+
+
+typedef struct recv_buffer_s {
+    int actual_length;
+    int used_length;
+    char* buffer;
+    char* next_parsing_pos;
+} recv_buffer_t;
+
 struct conn {
     int fd;
 
-    char* rbuffer;
-    int alloc_rlength;
-    int used_rlength;
+    recv_buffer_t* rbuffer;
 
     char* wbuffer;
     int send_length;
@@ -59,14 +66,12 @@ struct conn {
 
 extern struct conn conn_list[];
 
-typedef struct recv_buffer_s {
-    int actual_length;
-    int used_length;
-    char* buffer;
-    char* next_parsing_pos;
-} recv_buffer_t;
 
-int init_recv_buffer(void);
+
+recv_buffer_t* alloc_recv_buffer(int alloc_size);
+void free_recv_buffer(recv_buffer_t * buf);
+recv_buffer_t* Borrow_ReusableRecvBuffer();
+void resetReusableRecvBuf(struct conn* c);
 void clean_conn_list_recv(struct conn* c);
 void clean_conn_list_send(struct conn* c);
 void clean_conn_list(struct conn* c);

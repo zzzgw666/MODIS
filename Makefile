@@ -54,6 +54,7 @@ SAVE_TEST_CLIENT_SRCS   = save_test_client.c
 REDIS_SINGLE_SEND_CLIENT_SRCS = redis_single_send_client.c
 REDIS_BATCH_SEND_CLIENT_SRCS  = redis_batch_send_client.c
 SETV_BENCH_SRCS   = setv_bench_client.c
+HALFPACK_TEST_SRCS = test_halfpack.c
 # 最终生成的目标文件名
 TARGET = kvstore
 
@@ -71,12 +72,13 @@ SAVE_TEST_CLIENT   = save_test_client
 REDIS_SINGLE_SEND_CLIENT = redis_single_send_client
 REDIS_BATCH_SEND_CLIENT  = redis_batch_send_client
 SETV_BENCH  = setv_bench_client
+HALFPACK_TEST = test_halfpack
 # 自动将源文件列表 (.c) 转换为目标文件列表 (.o)
 OBJS = $(SRCS:.c=.o)
 
 # 默认目标 "all"，执行 `make` 时会运行这个
 # 先编译 SUBDIR，然后编译 TARGET，最后编译各客户端
-all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH)
+all: $(SUBDIR) $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) $(HALFPACK_TEST)
 
 # 如何构建子目录 (SUBDIR)
 # $@ 代表目标名，即 ./NtyCo/
@@ -137,6 +139,10 @@ $(SAVE_TEST_CLIENT): $(SAVE_TEST_CLIENT_SRCS)
 $(SETV_BENCH): $(SETV_BENCH_SRCS)
 	$(CC) -o $@ $^
 
+# 如何构建 test_halfpack（半包/粘包容错测试）
+$(HALFPACK_TEST): $(HALFPACK_TEST_SRCS)
+	$(CC) -o $@ $^
+
 # 通用规则（模式规则）：如何从 .c 文件生成 .o 文件
 # %.o: %.c 匹配所有 .o 和 .c 的文件对
 # -c: 只编译，不链接
@@ -148,6 +154,6 @@ $(SETV_BENCH): $(SETV_BENCH_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) \
+	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) $(HALFPACK_TEST) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
 		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp

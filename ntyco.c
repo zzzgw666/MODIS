@@ -16,8 +16,13 @@
 #define NTYCO_RECV_AGAIN (-2)
 
 static int ntyco_recv_into_buffer(struct conn* c) {
-    if (ReusableRecvBuffer == NULL || c == NULL || c->fd < 0)
+    if (c == NULL || c->fd < 0)
         return -1;
+
+    if (c->rbuffer == NULL)
+        c->rbuffer = Borrow_ReusableRecvBuffer();
+
+    recv_buffer_t* buf = c->rbuffer;
 
     int fl = fcntl(c->fd, F_GETFL, 0);
     int nonblock = (fl >= 0) && (fl & O_NONBLOCK);
@@ -28,16 +33,16 @@ static int ntyco_recv_into_buffer(struct conn* c) {
         if (nonblock && !has_pending_data(c->fd) && total > 0)
             break;
 
-        recv_buffer_Expand(ReusableRecvBuffer);
+        recv_buffer_Expand(buf);
 
-        int space = ReusableRecvBuffer->actual_length - ReusableRecvBuffer->used_length;
+        int space = buf->actual_length - buf->used_length;
         if (space <= 0)
             break;
         int ask = g_kvs_config.recv_chunk;
         if (ask > space)
             ask = space;
 
-        char* dest = ReusableRecvBuffer->buffer + ReusableRecvBuffer->used_length;
+        char* dest = buf->buffer + buf->used_length;
 
         ssize_t n = recv(c->fd, dest, (size_t)ask, 0);
 
@@ -54,7 +59,7 @@ static int ntyco_recv_into_buffer(struct conn* c) {
             KVS_LOGW_ERRNO("NtyCo", "recv");
             return -1;
         }
-        ReusableRecvBuffer->used_length += (int)n;
+        buf->used_length += (int)n;
         total += (int)n;
     }
     return total;
@@ -90,7 +95,9 @@ void server_reader(void* arg) {
                 close(fd);
                 break;
             }
-            
+
+            resetReusableRecvBuf(c);
+
             KVS_LOGD("NtyCo", "fd=%d processInputBuffer wlength=%d send_length=%d", fd, c->wlength, c->send_length);
             if (c->wbuffer != NULL && c->wlength > 0) {
                 ret = send_all(c);
@@ -169,10 +176,10 @@ void server(void* arg) {
 }
 
 int ntyco_start(unsigned short port) {
-    if (init_recv_buffer() != 0) {
-        fprintf(stderr, "[NtyCo] init_recv_buffer failed\n");
-        return -1;
-    }
+    // if (init_recv_buffer() != 0) {
+    //     fprintf(stderr, "[NtyCo] init_recv_buffer failed\n");
+    //     return -1;
+    // }
     nty_coroutine* co = NULL;
     nty_coroutine_create(&co, server, &port);
     nty_schedule_run();
