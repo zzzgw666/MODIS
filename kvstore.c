@@ -1153,7 +1153,7 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 /********************************************************************************************************* */
 
 /* 增量 AOF：SPSC 无锁环队 + 单写线程长驻 fopen ab，热路径只入队 */
-#define AOF_Q_CAP 8192u
+#define AOF_Q_CAP 65536u
 static kvs_str_t* g_aof_q[AOF_Q_CAP];
 static _Atomic size_t g_aof_q_head;
 static _Atomic size_t g_aof_q_tail;
@@ -1167,7 +1167,8 @@ static void aof_q_enqueue(kvs_str_t* m) {
         size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_relaxed);
         size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_acquire);
         if (t - h >= AOF_Q_CAP) {
-            sched_yield();
+            struct timespec ts = {0, 1000};
+            nanosleep(&ts, NULL);
             continue;
         }
         g_aof_q[t & mask] = m;
@@ -1175,6 +1176,8 @@ static void aof_q_enqueue(kvs_str_t* m) {
         return;
     }
 }
+
+#define AOF_FLUSH_BATCH 500
 
 static void* aof_writer_thread(void* arg) {
     (void)arg;
@@ -1186,17 +1189,25 @@ static void* aof_writer_thread(void* arg) {
     }
 #endif
     const size_t mask = AOF_Q_CAP - 1u;
+    int batch_cnt = 0;
     for (;;) {
         size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
         size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_acquire);
         if (h == t) {
+            if (batch_cnt > 0) {
+#if !ENABLE_IO_URING_AOF
+                fflush(fp);
+#endif
+                batch_cnt = 0;
+            }
             if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire)) {
                 break;
             }
 #if ENABLE_IO_URING_AOF
             aof_io_uring_poll_completions();
 #endif
-            sched_yield();
+            struct timespec ts = {0, 100000};
+            nanosleep(&ts, NULL);
             continue;
         }
         kvs_str_t* m = g_aof_q[h & mask];
@@ -1206,15 +1217,16 @@ static void* aof_writer_thread(void* arg) {
             (void)aof_io_uring_submit(m->buf, (size_t)m->len);
 #else
             fwrite(m->buf, 1, (size_t)m->len, fp);
-            /* 全缓冲 FILE*：不 fflush 则数据停在用户态缓冲，其它进程/编辑器打开文件仍为空 */
-            if (fflush(fp) != 0) {
-                KVS_LOGW_ERRNO("AOF", "AOF 异步 fflush 失败");
+            if (++batch_cnt >= AOF_FLUSH_BATCH) {
+                fflush(fp);
+                batch_cnt = 0;
             }
 #endif
         }
         kvs_str_free(m);
     }
 #if !ENABLE_IO_URING_AOF
+    if (batch_cnt > 0) fflush(fp);
     fclose(fp);
 #else
     aof_io_uring_poll_completions();

@@ -19,7 +19,7 @@ EMBEDDING_LIB  = -L$(EMBEDDING_DIR)/deps/lib -L$(EMBEDDING_DIR)/deps/onnxruntime
 EMBEDDING_LINK = -ltokenizers_c -lonnxruntime
 EMBEDDING_RPATH = -Wl,-rpath,$(EMBEDDING_DIR)/deps/onnxruntime/lib
 
-FLAGS = -g \
+FLAGS = -g -O2 -march=native \
         -I. \
         -I ./NtyCo/core/ \
         -I ./ReplicaSync \
