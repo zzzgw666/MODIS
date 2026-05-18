@@ -138,8 +138,8 @@ int BPF_KRETPROBE(recvfrom_exit, long ret) {
         e->copy_len_used = 0;
     }
 
-    // 5. 提交数据到RingBuf
-    bpf_ringbuf_submit(e, 0);
+    // 5. 提交数据到RingBuf，BPF_RB_FORCE_WAKEUP 立即通知用户态
+    bpf_ringbuf_submit(e, BPF_RB_FORCE_WAKEUP);
 
     return 0;
 }

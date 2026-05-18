@@ -3,6 +3,7 @@
 #include <bpf/libbpf.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -16,8 +17,11 @@
 // ============================================================================
 // 配置宏：必须和 BPF 代码中的 MAX_DATA_SIZE 保持一致
 // ============================================================================
-#define MAX_DATA_SIZE (65535) // 最大接收数据大小（字节），当前设置为 1MB
-// 注意：这个值必须和 test_ringbuf.bpf.c 中的 MAX_DATA_SIZE 完全一致！
+#define MAX_DATA_SIZE (72400) // 必须和 test_ringbuf.bpf.c 中的 MAX_DATA_SIZE 完全一致
+
+/* 批量发送缓冲 */
+#define BATCH_BUF_SIZE        (256 * 1024)
+#define BATCH_FLUSH_THRESHOLD (128 * 1024)
 
 #define SLAVE_IP "192.168.150.148" // 从机 IP（固定）
 #define DEFAULT_LISTEN_PORT 1997   // 默认监听端口
@@ -41,6 +45,10 @@ struct event {
 static volatile bool exiting = false;
 static int slave_fd = -1; // 从机的 socket fd（-1 表示未连接）
 
+/* 批量发送缓冲 */
+static char  g_batch_buf[BATCH_BUF_SIZE];
+static size_t g_batch_len = 0;
+
 static void sig_handler(int sig) {
     exiting = true;
     if (slave_fd >= 0) {
@@ -57,20 +65,37 @@ static ssize_t send_all(int fd, const void* buf, size_t len) {
     size_t total_sent = 0;
 
     while (total_sent < len) {
-        ssize_t sent = send(fd, ptr + total_sent, len - total_sent, 0);
+        ssize_t sent = send(fd, ptr + total_sent, len - total_sent, MSG_NOSIGNAL);
         if (sent < 0) {
             if (errno == EINTR) {
-                continue; // 被信号中断，重试
+                continue;
             }
-            return -1; // 发送失败
+            return -1;
         }
         if (sent == 0) {
-            return total_sent; // 连接已关闭
+            return total_sent;
         }
         total_sent += sent;
     }
 
     return total_sent;
+}
+
+static int flush_batch(void) {
+    if (g_batch_len == 0 || slave_fd < 0) {
+        g_batch_len = 0;
+        return 0;
+    }
+    ssize_t sent = send_all(slave_fd, g_batch_buf, g_batch_len);
+    if (sent < 0) {
+        printf("  [批量转发失败: %s，关闭从机连接]\n", strerror(errno));
+        close(slave_fd);
+        slave_fd = -1;
+        g_batch_len = 0;
+        return -1;
+    }
+    g_batch_len = 0;
+    return 0;
 }
 
 // ============================================================================
@@ -179,6 +204,8 @@ static int wait_for_slave_connection(int listen_port) {
 
             // 连接验证通过
             slave_fd = client_fd;
+            int one = 1;
+            setsockopt(slave_fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
             printf("[转发服务] ✓ 从机已连接: %s:%d (fd=%d)\n", client_ip, client_port, slave_fd);
             close(listen_fd);
             return 0;
@@ -330,22 +357,17 @@ static int handle_event(void* ctx, void* data, size_t data_sz) {
 #endif
 
     // ============================================================================
-    // 转发数据到从机
+    // 批量转发数据到从机（积累后批量发送，减少 syscall）
     // ============================================================================
     if (slave_fd >= 0) {
-        // 从机已连接，原封不动转发数据
-        ssize_t sent = send_all(slave_fd, e->data, data_len);
-        if (sent < 0) {
-            printf("  [转发失败: %s，关闭从机连接]\n", strerror(errno));
-            close(slave_fd);
-            slave_fd = -1;
-        } else if ((size_t)sent != data_len) {
-            printf("  [转发警告: 部分发送 %zd/%zu 字节]\n", sent, data_len);
-        } else {
-#if DISPLAY
-            printf("  [已转发 %zu 字节到从机]\n", data_len);
-#endif
+        if (g_batch_len + data_len > BATCH_BUF_SIZE) {
+            flush_batch();
         }
+        memcpy(g_batch_buf + g_batch_len, e->data, data_len);
+        g_batch_len += data_len;
+#if DISPLAY
+        printf("  [已积累 %zu 字节到批量缓冲]\n", data_len);
+#endif
     }
 
 #if DISPLAY
@@ -475,9 +497,8 @@ int run_ebpf_forwarder(int listen_port) {
             }
         }
 
-        err = ring_buffer__poll(rb, 100);
+        err = ring_buffer__poll(rb, 10);
         if (err == -EINTR) {
-            // 被信号打断（比如 Ctrl+C），如果已经标记退出，就直接跳出循环
             if (exiting) {
                 break;
             }
@@ -488,7 +509,15 @@ int run_ebpf_forwarder(int listen_port) {
             fprintf(stderr, "轮询RingBuf失败: %d\n", err);
             break;
         }
+
+        if (g_batch_len >= BATCH_FLUSH_THRESHOLD) {
+            flush_batch();
+        } else if (err == 0 && g_batch_len > 0) {
+            flush_batch();
+        }
     }
+
+    flush_batch();
 
 cleanup:
     ring_buffer__free(rb);
