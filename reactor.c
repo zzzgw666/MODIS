@@ -141,7 +141,6 @@ int recv_cb(int fd) {
     // if(ReusableRecvBuffer->used_length){
     //     printf("%.*s",ReusableRecvBuffer->used_length,ReusableRecvBuffer->buffer);
     // }
-
     if(c->rbuffer == NULL){
         c->rbuffer = Borrow_ReusableRecvBuffer();
     }
@@ -295,7 +294,7 @@ int reactor_start(unsigned short port) {
     /* ============================================================= */
 
     while (g_reactor_running) { // mainloop
-
+        
         struct epoll_event events[1024] = {0};
         int nready = epoll_wait(epfd, events, 1024, -1);
 

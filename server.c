@@ -19,6 +19,7 @@ void clean_conn_list_recv(struct conn* c) {
 
     if(c->rbuffer == ReusableRecvBuffer){
         //如果是公共的就直接归还
+        c->rbuffer->used_length = 0;
         c->rbuffer = NULL;
     }else{
         free_recv_buffer(c->rbuffer);
@@ -210,8 +211,8 @@ void free_recv_buffer(recv_buffer_t * buf){
 recv_buffer_t* Borrow_ReusableRecvBuffer(){
 
     if(ReusableRecvBuffer == NULL){
-        //发现公共缓冲用完了，被其他客户端私有化了，那就再申请个新的
-        recv_buffer_t* buf = alloc_recv_buffer(g_kvs_config.recv_chunk);
+        //发现公共缓冲用完了，被其他客户端私有化了，那就再申请个新的，初始长度用g_kvs_config.recv_length
+        recv_buffer_t* buf = alloc_recv_buffer(g_kvs_config.recv_length);
         ReusableRecvBuffer = buf;
         return buf;
     }else{
@@ -225,7 +226,7 @@ recv_buffer_t* Borrow_ReusableRecvBuffer(){
 // --- 补充的 recv_buffer_reallocate 扩容函数 ---
 void recv_buffer_Expand(recv_buffer_t* msg) {
 
-    // 用户原始的扩容触发条件：如果当前剩余可用空间大于 RECV_CHUNK，则无需扩容，直接返回。
+    // 用户原始的扩容触发条件：如果当前剩余可用空间大于 RECV_CHUNK，则无需扩容，直接返回。RECV_CHUNK是一次最多能接收的量
     // 这意味着只有当 `msg->actual_length - msg->used_length <= RECV_CHUNK` 时，才进行扩容。
     if (msg->actual_length - msg->used_length > g_kvs_config.recv_chunk) {
         return;
@@ -244,7 +245,7 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
     }
 
     // 防止因 `actual_length` 初始值或特殊情况导致 `new_capacity` 过小
-    // 确保最小容量至少为 RECV_CHUNK
+    // 确保最小容量至少为 recv_length（标准缓冲大小）
     if (new_capacity < g_kvs_config.recv_chunk) {
         new_capacity = g_kvs_config.recv_chunk;
     }
@@ -267,8 +268,9 @@ void recv_buffer_Expand(recv_buffer_t* msg) {
 void resetReusableRecvBuf(struct conn* c) {
     if (c->rbuffer == ReusableRecvBuffer) {
         /* 当前用的是公共缓冲：判定是否需要私有化 */
-        if (c->rbuffer->used_length != 0 || c->rbuffer->actual_length != g_kvs_config.recv_chunk) {
+        if (c->rbuffer->used_length != 0 || c->rbuffer->actual_length != g_kvs_config.recv_length) {
             /* 还有半包残留，或缓冲已被扩容 → 私有化 */
+            printf("private:c->rbuffer->used_length: %d ,c->rbuffer->buffer: %.*s,c->rbuffer->actual_length: %d , g_kvs_config.recv_length: %d\n", c->rbuffer->used_length, (int)c->rbuffer->used_length, c->rbuffer->buffer, c->rbuffer->actual_length, g_kvs_config.recv_length);
             ReusableRecvBuffer = NULL;
         } else {
             /* 完整消费且尺寸未变 → 归还公共池 */

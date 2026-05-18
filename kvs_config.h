@@ -91,7 +91,10 @@ typedef struct kvs_config {
     kvs_rep_sync_t rep_sync;
 
     int recv_chunk;
-        /* server_raw_echo：仅用于 server.c 的“纯回显模式”（绕过协议解析/业务处理）。 */
+    /* recv_length：连接默认收发缓冲、分片大小等常用基准（历史上 BUFFER_LENGTH），
+     * 用于新缓冲分配初始长度、重置判断等。 */
+    int recv_length;
+    /* server_raw_echo：仅用于 server.c 的”纯回显模式”（绕过协议解析/业务处理）。 */
     int server_raw_echo;
 } kvs_config_t;
 

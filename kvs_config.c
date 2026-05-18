@@ -148,6 +148,7 @@ static void kvs_config_set_defaults(void) {
     copy_str(g_kvs_config.replica_announce_ip, sizeof(g_kvs_config.replica_announce_ip), "127.0.0.1");
     g_kvs_config.rep_sync = KVS_REP_SYNC_EBPF;
     g_kvs_config.recv_chunk = 1024;
+    g_kvs_config.recv_length = 2048;
     g_kvs_config.server_raw_echo = 0;
 }
 
@@ -294,6 +295,16 @@ static int recv_chunk(int argc, char **argv) {
     return 0;
 }
 
+static int h_buffer_length(int argc, char **argv) {
+    if (argc < 2)
+        return -1;
+    int n = atoi(argv[1]);
+    if (n <= 0 || n > (16 * 1024 * 1024))
+        return -1;
+    g_kvs_config.recv_length = n;
+    return 0;
+}
+
 static int h_server_raw_echo(int argc, char **argv) {
     if (argc < 2)
         return -1;
@@ -321,6 +332,7 @@ static const struct {
     {"replica-announce-ip", h_replica_announce_ip},
     {"rep-sync", h_rep_sync},
     {"recv-chunk", recv_chunk},
+    {"buffer-length", h_buffer_length},
     {"server-raw-echo", h_server_raw_echo},
 };
 
@@ -453,6 +465,7 @@ void kvs_config_dump(FILE *fp) {
     kvs_log(KVS_LOG_NOTICE, "  rep_sync                  = %d (%s)\n", (int)g_kvs_config.rep_sync,
             str_rep_sync(g_kvs_config.rep_sync));
     kvs_log(KVS_LOG_NOTICE, "  recv_chunk                = %d\n", g_kvs_config.recv_chunk);
+    kvs_log(KVS_LOG_NOTICE, "  recv_length               = %d\n", g_kvs_config.recv_length);
     kvs_log(KVS_LOG_NOTICE, "  server_raw_echo           = %d\n", g_kvs_config.server_raw_echo);
 }
 
