@@ -70,7 +70,7 @@ make
 | KVStore | 1,000,000 | 100w 条/次 |         1 | **12358.19** | 8703.67    |
 | KVStore | 1,000,000 | 10w 条/次  |        10 | **11746.33** | 8684.78    |
 | KVStore | 1,000,000 | 1w 条/次   |       100 |  **9866.41** | 6869.92    |
-| KVStore | 1,000,000 | 1k 条/次   |      1000 |       **3665.97** | 2565.69    |
+| KVStore | 1,000,000 | 1k 条/次   |      1000 |  **3665.97** | 2565.69    |
 
 命令：`./save_test_client -c 1000000 -p 2000 -s <间隔>`（上表 `-s` 分别为 `1000000` / `100000` / `10000` / `1000`）。
 
@@ -84,18 +84,18 @@ make
 
 测得qps:    **1196172.25**
 
-| 系统    | 模式     | 每批 | 总请求 | 命令集      |            QPS |
-| ------- | -------- | ---: | -----: | ----------- | -------------: |
+| 系统    | 模式     | 每批 | 总请求 | 命令集      |                 QPS |
+| ------- | -------- | ---: | -----: | ----------- | ------------------: |
 | KVStore | 批量     |   10 |   100w | SET/MOD/DEL | **128452.15** |
 | KVStore | 批量     |   20 |   100w | SET/MOD/DEL | **241429.26** |
 | KVStore | 批量     |   40 |   100w | SET/MOD/DEL | **401929.26** |
 | KVStore | 批量     |   80 |   100w | SET/MOD/DEL | **608272.51** |
 | KVStore | 批量     |  160 |   100w | SET/MOD/DEL | **870322.02** |
-| Redis   | pipeline |   10 |   100w | SET/DEL     |      117591.72 |
-| Redis   | pipeline |   20 |   100w | SET/DEL     |      206100.58 |
-| Redis   | pipeline |   40 |   100w | SET/DEL     |      295246.53 |
-| Redis   | pipeline |   80 |   100w | SET/DEL     |      498007.97 |
-| Redis   | pipeline |  160 |   100w | SET/DEL     |      630517.02 |
+| Redis   | pipeline |   10 |   100w | SET/DEL     |           117591.72 |
+| Redis   | pipeline |   20 |   100w | SET/DEL     |           206100.58 |
+| Redis   | pipeline |   40 |   100w | SET/DEL     |           295246.53 |
+| Redis   | pipeline |   80 |   100w | SET/DEL     |           498007.97 |
+| Redis   | pipeline |  160 |   100w | SET/DEL     |           630517.02 |
 
 命令：KVStore 为 `./batch_send_client -m inc -c 1000000 -pip <每批> -p 2000`；Redis 为 `./redis_batch_send_client -m inc -c 1000000 -pip <每批> -p 6379`（每批即上表「每批」列）。
 
@@ -170,6 +170,17 @@ send: exit.
 ```
 
 > 注：RDMA 与 TCP 的绝对数值强依赖网卡、RoCE/IB 配置、对端机器负载与是否同机；上表仅为**示例环境**下的一次对比，换机器请重新跑命令更新表格。
+
+
+
+### 6) 内存池优化
+
+测试命令：redis-benchmark -h 127.0.0.1 -p 2000 -n 1000000 -r 1000000 -c 50 -P 10 SET __rand_int__ __rand_int__
+
+|            | 编译命令            | qps       |
+| ---------- | ------------------- | --------- |
+| 开内存池   | make USE_JEMALLOC=1 | 738552.44 |
+| 不开内存池 | make USE_JEMALLOC=0 | 645577.81 |
 
 ---
 
