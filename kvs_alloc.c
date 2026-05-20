@@ -22,6 +22,9 @@ static void kvs_pool_init_once(void) {
     }
 }
 
+#if defined(KVS_MEM_LEAK_HOOK)
+
+/* 泄漏检测：kvs_malloc/kvs_free 在 mem_leak_hook.c，此处只提供底层分配 */
 void *kvs_alloc_raw(size_t size) {
     void *p;
 
@@ -55,14 +58,40 @@ void kvs_alloc_raw_free(void *ptr) {
     mp_free_large(&g_kvs_pool, ptr);
 }
 
-#if !defined(KVS_MEM_LEAK_HOOK)
+#else
 
+/* 正常构建：直接提供 kvs_malloc/kvs_free，无额外包装层 */
 void *kvs_malloc(size_t size) {
-    return kvs_alloc_raw(size);
+    void *p;
+
+    if (!g_kvs_config.mem_pool) {
+        p = malloc(size);
+    } else {
+        kvs_pool_init_once();
+        if (g_kvs_pool_inited != 1) {
+            p = malloc(size);
+        } else {
+            p = mp_calloc(&g_kvs_pool, size);
+        }
+    }
+
+    if (p == NULL) {
+        fprintf(stderr, "kvs_malloc: out of memory\n");
+        exit(EXIT_FAILURE);
+    }
+    return p;
 }
 
 void kvs_free(void *ptr) {
-    kvs_alloc_raw_free(ptr);
+    if (ptr == NULL)
+        return;
+
+    if (!g_kvs_config.mem_pool) {
+        free(ptr);
+        return;
+    }
+
+    mp_free_large(&g_kvs_pool, ptr);
 }
 
-#endif /* !KVS_MEM_LEAK_HOOK */
+#endif /* KVS_MEM_LEAK_HOOK */

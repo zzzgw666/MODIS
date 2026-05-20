@@ -334,6 +334,7 @@ int reactor_start(unsigned short port) {
 #endif
 
     }
+    free_recv_buffer(ReusableRecvBuffer);
     KVS_LOGN("Reactor", "Reactor 正在关闭...");
 
     return 0;
