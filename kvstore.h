@@ -10,12 +10,6 @@
 #include <arpa/inet.h>  // 必须！提供 htonl/ntohl
 #include"kvs_config.h"
 
-
-#define ENABLE_MEM_LEAK_CHECK 0
-
-
-
-
 #define ENABLE_LONG_MESSAGE 1
 #define MAX_MESSAGE_SIZE 10000000
 

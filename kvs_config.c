@@ -133,7 +133,6 @@ static void kvs_config_set_defaults(void) {
     copy_str(g_kvs_config.log_file_full_persistence, sizeof(g_kvs_config.log_file_full_persistence),
              "full_persistence/full_persistence.txt");
 
-    g_kvs_config.mem_leak_check = 0;
     g_kvs_config.mem_pool = 0;
     g_kvs_config.max_message_size = 10000000;
 
@@ -210,12 +209,6 @@ static int h_full_persistence_file(int argc, char **argv) {
     copy_str(g_kvs_config.log_file_full_persistence, sizeof(g_kvs_config.log_file_full_persistence),
               argv[1]);
     return 0;
-}
-
-static int h_mem_leak_check(int argc, char **argv) {
-    if (argc < 2)
-        return -1;
-    return parse_yesno(argv[1], &g_kvs_config.mem_leak_check);
 }
 
 static int h_mem_pool(int argc, char **argv) {
@@ -322,7 +315,6 @@ static const struct {
     {"aof-async-queue", h_aof_async_queue},
     {"log-file", h_log_file},
     {"full-persistence-file", h_full_persistence_file},
-    {"mem-leak-check", h_mem_leak_check},
     {"mem-pool", h_mem_pool},
     {"max-message-size", h_max_message_size},
     {"max-msg-buffer-length", h_max_msg_buffer_length},
@@ -450,7 +442,6 @@ void kvs_config_dump(FILE *fp) {
     kvs_log(KVS_LOG_NOTICE, "  aof_async_queue           = %d\n", g_kvs_config.aof_async_queue);
     kvs_log(KVS_LOG_NOTICE, "  log_file                  = %s\n", g_kvs_config.log_file);
     kvs_log(KVS_LOG_NOTICE, "  log_file_full_persistence= %s\n", g_kvs_config.log_file_full_persistence);
-    kvs_log(KVS_LOG_NOTICE, "  mem_leak_check            = %d\n", g_kvs_config.mem_leak_check);
     kvs_log(KVS_LOG_NOTICE, "  mem_pool                  = %d\n", g_kvs_config.mem_pool);
     kvs_log(KVS_LOG_NOTICE, "  max_message_size          = %d\n", g_kvs_config.max_message_size);
     kvs_log(KVS_LOG_NOTICE, "  max_msg_buffer_length     = %d\n", g_kvs_config.max_msg_buffer_length);

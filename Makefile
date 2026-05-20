@@ -6,6 +6,12 @@ USE_JEMALLOC ?= 0
 # 若 jemalloc 不在系统默认路径，可传入例如：make USE_JEMALLOC=1 JEMALLOC_LIB_DIR=/usr/local/lib
 JEMALLOC_LIB_DIR ?=
 
+# 内存泄漏检测：make MEM_LEAK_CHECK=1
+#   - 链接 mem_leak_hook.c，仅拦截 kvs_malloc/kvs_free，记录 ./block/
+#   - 全工程 -O0，便于定位泄漏调用点
+# 默认 0：不链接钩子，-O2 -march=native 追求运行性能
+MEM_LEAK_CHECK ?= 0
+
 # 编译和链接标志
 # -I: 指定头文件搜索路径
 # -L: 指定库文件搜索路径
@@ -19,8 +25,7 @@ EMBEDDING_LIB  = -L$(EMBEDDING_DIR)/deps/lib -L$(EMBEDDING_DIR)/deps/onnxruntime
 EMBEDDING_LINK = -ltokenizers_c -lonnxruntime
 EMBEDDING_RPATH = -Wl,-rpath,$(EMBEDDING_DIR)/deps/onnxruntime/lib
 
-FLAGS = -g -O2 -march=native \
-        -I. \
+COMMON_FLAGS = -I. \
         -I ./NtyCo/core/ \
         -I ./ReplicaSync \
         $(EMBEDDING_INC) \
@@ -31,6 +36,15 @@ FLAGS = -g -O2 -march=native \
         $(EMBEDDING_LINK) \
         $(EMBEDDING_RPATH)
 
+ifeq ($(MEM_LEAK_CHECK),1)
+OPT_FLAGS = -g -O0 -DKVS_MEM_LEAK_HOOK
+$(info --- MEM_LEAK_CHECK=1: hook kvs_malloc/kvs_free, build without optimization ---)
+else
+OPT_FLAGS = -g -O2 -march=native
+endif
+
+FLAGS = $(OPT_FLAGS) $(COMMON_FLAGS)
+
 ifeq ($(USE_JEMALLOC),1)
 FLAGS += -DUSE_JEMALLOC -ljemalloc
 ifneq ($(strip $(JEMALLOC_LIB_DIR)),)
@@ -38,10 +52,16 @@ FLAGS += -L $(JEMALLOC_LIB_DIR) -Wl,-rpath,$(JEMALLOC_LIB_DIR)
 endif
 endif
 
-# 主程序的源文件列表
-SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c kvs_vector.c Mem_pool.c io_uring_aof.c mem_leak_hook.c \
+# 主程序源文件（mem_leak_hook.c 仅 MEM_LEAK_CHECK=1 时参与链接）
+KVS_SRCS = kvstore.c server.c ntyco.c reactor.c proactor.c kvs_array.c kvs_rbtree.c Kvs_hash.c kvs_vector.c Mem_pool.c io_uring_aof.c \
        kvs_rdma_sync.c kvs_config.c kvs_log.c kvs_str.c kvs_alloc.c kvobj.c \
        embedding/kvs_embedding.c embedding/kvs_text_preprocess.c
+
+ifeq ($(MEM_LEAK_CHECK),1)
+SRCS = $(KVS_SRCS) mem_leak_hook.c
+else
+SRCS = $(KVS_SRCS)
+endif
 
 # 测试程序的源文件列表
 TESTCASE_SRCS        = client.c
@@ -154,6 +174,7 @@ $(HALFPACK_TEST): $(HALFPACK_TEST_SRCS)
 # 清理规则，执行 `make clean` 时会运行这个
 # 删除所有生成的文件，让项目目录恢复干净
 clean:
-	rm -rf $(OBJS) embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) $(HALFPACK_TEST) \
+	rm -rf $(OBJS) mem_leak_hook.o embedding/kvs_embedding.o $(TARGET) $(TESTCASE) $(SINGLE_SEND_CLIENT) $(REDIS_SINGLE_SEND_CLIENT) $(REDIS_BATCH_SEND_CLIENT) $(BATCH_SEND_CLIENT) $(ARTICLE_CLIENT) $(CLIENT_SINGLE) $(HIREDIS_CLIENT) $(SAVE_TEST_CLIENT) $(SETV_BENCH) $(HALFPACK_TEST) \
 		server_commands.txt server.log full_persistence.txt client_responses.txt received_article.txt last_response.txt \
-		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp
+		client_responses_single.txt client_sent_data_single.txt client_sent_data.txt article_send_data.txt \
+		block block/* full_persistence/* sent_cmds.resp redis_sent_cmds.resp

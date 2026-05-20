@@ -22,7 +22,7 @@ static void kvs_pool_init_once(void) {
     }
 }
 
-void *kvs_malloc(size_t size) {
+void *kvs_alloc_raw(size_t size) {
     void *p;
 
     if (!g_kvs_config.mem_pool) {
@@ -43,7 +43,7 @@ void *kvs_malloc(size_t size) {
     return p;
 }
 
-void kvs_free(void *ptr) {
+void kvs_alloc_raw_free(void *ptr) {
     if (ptr == NULL)
         return;
 
@@ -54,3 +54,15 @@ void kvs_free(void *ptr) {
 
     mp_free_large(&g_kvs_pool, ptr);
 }
+
+#if !defined(KVS_MEM_LEAK_HOOK)
+
+void *kvs_malloc(size_t size) {
+    return kvs_alloc_raw(size);
+}
+
+void kvs_free(void *ptr) {
+    kvs_alloc_raw_free(ptr);
+}
+
+#endif /* !KVS_MEM_LEAK_HOOK */

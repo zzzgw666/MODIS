@@ -63,8 +63,6 @@ typedef struct kvs_config {
     /* log_file_full_persistence：全量快照主文件路径，用于启动加载或全量恢复（历史上 LOG_FILE_FULL_PERSISTENCE）。 */
     char log_file_full_persistence[256];
 
-    /* mem_leak_check：是否启用自定义 malloc/free 钩子做泄漏检测（历史上 ENABLE_MEM_LEAK_CHECK）。 */
-    int mem_leak_check;
     /* mem_pool：kvs_malloc/kvs_free 是否优先走内存池（历史上 ENABLE_MEM_POOL）。 */
     int mem_pool;
     /* max_message_size：协议层允许的单条命令/消息最大字节数，防止 OOM（历史上 MAX_MESSAGE_SIZE）。 */
