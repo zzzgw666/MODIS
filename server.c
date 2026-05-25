@@ -8,7 +8,7 @@ int g_replica_slave_fd = -1;
 
 
 /* 🟢 全局读缓冲：仅 server.c 定义，reactor 通过 recv_all/processInputBuffer 使用 */
-recv_buffer_t* ReusableRecvBuffer;
+recv_buffer_t* ReusableRecvBuffer = NULL;
 struct conn conn_list[CONNECTION_SIZE] = {0};
 
 
@@ -202,11 +202,12 @@ recv_buffer_t* alloc_recv_buffer(int alloc_size) {
     return buf; // 返回0表示成功
 }
 
-void free_recv_buffer(recv_buffer_t * buf){
+void free_recv_buffer(recv_buffer_t* buf) {
+    if (buf == NULL)
+        return;
     kvs_free(buf->buffer);
     kvs_free(buf);
 }
-
 
 recv_buffer_t* Borrow_ReusableRecvBuffer(){
 
