@@ -43,12 +43,6 @@ static int g_master_fd = -1; // [从机用] 记录主机
  */
 #define ENABLE_IO_URING_FULL_SNAPSHOT 0
 
-/* 是否启用 io_uring 异步增量 AOF 写盘（server_commands 日志，独立 ring）：
- *  - 0：关闭（保持原有同步 fwrite / 写线程行为）
- *  - 1：开启
- */
-#define ENABLE_IO_URING_AOF  0
-
 #define ENABLE_FULL_SNAPSHOT 0
 
 typedef int (*msg_handler)(char *msg, int *length, char **response);
@@ -253,18 +247,6 @@ int kvs_hash_create(hashtable_t* hash);
 
 
 
-
-/* ======================= io_uring 增量 AOF（ENABLE_IO_URING_AOF） ======================= */
-#if ENABLE_IO_URING_AOF
-/* 初始化 io_uring AOF 子系统，通常在 init_kvengine 中调用 */
-int aof_io_uring_init(const char* log_path);
-/* 轮询并处理已完成的 AOF I/O 任务，通常在 reactor 主循环中周期性调用 */
-void aof_io_uring_poll_completions(void);
-/* 提交一条完整 RESP 命令进行异步 AOF 写盘，接口内部会拷贝数据 */
-int aof_io_uring_submit(const char* cmd, size_t len);
-/* 关闭 io_uring AOF 子系统，在 dest_kvengine 中调用，确保资源释放干净 */
-void aof_io_uring_shutdown(void);
-#endif
 
 /* ======================= io_uring 全量快照（ENABLE_IO_URING_FULL_SNAPSHOT） ======================= */
 #if ENABLE_IO_URING_FULL_SNAPSHOT

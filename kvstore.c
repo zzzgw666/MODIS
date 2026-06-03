@@ -1154,15 +1154,13 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 }
 /********************************************************************************************************* */
 
-/* 增量 AOF 共享状态 */
+/* 增量 AOF：ring buffer + writev 异步落盘 */
+
+#define AOF_RING_CAP (1u << 20)  /* 1MB, must be power of 2 */
+
 static _Atomic int      g_aof_writer_stop;
 static pthread_t        g_aof_writer_td;
 static int              g_aof_writer_join_needed;
-
-#if !ENABLE_IO_URING_AOF
-/* ========== ring buffer + writev 异步落盘 ========== */
-
-#define AOF_RING_CAP (1u << 20)  /* 1MB, must be power of 2 */
 
 static char             g_aof_ring[AOF_RING_CAP];
 static _Atomic size_t   g_aof_ring_head;  /* consumer read pos */
@@ -1286,57 +1284,6 @@ static void* aof_writer_thread(void *arg)
     return NULL;
 }
 
-#else /* ENABLE_IO_URING_AOF */
-
-/* ========== SPSC 无锁队列 + io_uring 单条提交 ========== */
-
-#define AOF_Q_CAP 65536u
-static kvs_str_t* g_aof_q[AOF_Q_CAP];
-static _Atomic size_t g_aof_q_head;
-static _Atomic size_t g_aof_q_tail;
-
-static void aof_q_enqueue(kvs_str_t* m) {
-    const size_t mask = AOF_Q_CAP - 1u;
-    for (;;) {
-        size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_relaxed);
-        size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_acquire);
-        if (t - h >= AOF_Q_CAP) {
-            struct timespec ts = {0, 1000};
-            nanosleep(&ts, NULL);
-            continue;
-        }
-        g_aof_q[t & mask] = m;
-        atomic_store_explicit(&g_aof_q_tail, t + 1u, memory_order_release);
-        return;
-    }
-}
-
-static void* aof_writer_thread(void* arg) {
-    (void)arg;
-    const size_t mask = AOF_Q_CAP - 1u;
-    for (;;) {
-        size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
-        size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_acquire);
-        if (h == t) {
-            if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire))
-                break;
-            aof_io_uring_poll_completions();
-            struct timespec ts = {0, 100000};
-            nanosleep(&ts, NULL);
-            continue;
-        }
-        kvs_str_t* m = g_aof_q[h & mask];
-        atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
-        if (m != NULL && m->buf != NULL && m->len > 0)
-            (void)aof_io_uring_submit(m->buf, (size_t)m->len);
-        kvs_str_free(m);
-    }
-    aof_io_uring_poll_completions();
-    return NULL;
-}
-
-#endif /* ENABLE_IO_URING_AOF */
-
 // static void* aof_writer_thread(void* arg) {
 //     (void)arg;
 //     FILE* fp = fopen(g_kvs_config.log_file, "ab");
@@ -1368,13 +1315,8 @@ static void* aof_writer_thread(void* arg) {
 static void aof_writer_start(void) {
     if (!g_kvs_config.appendonly || !g_kvs_config.aof_async_queue || g_aof_writer_join_needed)
         return;
-#if !ENABLE_IO_URING_AOF
     atomic_store(&g_aof_ring_head, 0);
     atomic_store(&g_aof_ring_tail, 0);
-#else
-    atomic_store(&g_aof_q_head, 0);
-    atomic_store(&g_aof_q_tail, 0);
-#endif
     atomic_store(&g_aof_writer_stop, 0);
     if (pthread_create(&g_aof_writer_td, NULL, aof_writer_thread, NULL) != 0) {
         KVS_LOGW_ERRNO("AOF", "异步写盘线程创建失败，将退回同步 fwrite");
@@ -1400,12 +1342,8 @@ static void aof_async_submit(kvs_str_t* m) {
         kvs_str_free(m);
         return;
     }
-#if !ENABLE_IO_URING_AOF
     aof_ring_enqueue(m);
     kvs_str_free(m);
-#else
-    aof_q_enqueue(m);
-#endif
 }
 
 /* fclose/fflush 之后调用：把已进入内核的文件数据刷到磁盘 */
@@ -1429,10 +1367,6 @@ void flush_buffer_to_file(kvs_str_t* msg) {
         return;
     }
 
-#if ENABLE_IO_URING_AOF
-    (void)aof_io_uring_submit(msg->buf, (size_t)msg->len);
-#else
-    // FILE* file = fopen(LOG_FILE, "ab");
     FILE* file = fopen(g_kvs_config.log_file, "ab");
     if (file == NULL) {
         KVS_LOGW_ERRNO("AOF", "AOF 刷盘时打开文件失败");
@@ -1442,8 +1376,6 @@ void flush_buffer_to_file(kvs_str_t* msg) {
     size_t n = fwrite(msg->buf, 1, (size_t)msg->len, file);
     (void)n;
     fclose(file);
-    // kvs_fsync_file(g_kvs_config.log_file);
-#endif
 }
 
 #if KVS_FULL_PERSISTENCE
@@ -1538,7 +1470,7 @@ int kvs_snapshot_append_one_kv_fp_uring(kvs_str_t* key, kvs_str_t* value) {
     kvs_free(buf);
     return r;
 }
-#endif /* ENABLE_IO_URING_AOF */
+#endif /* ENABLE_IO_URING_FULL_SNAPSHOT */
 
 int kvs_snapshot_save() {
     /* 每次 SAVE 写不同文件：full_persistence.txt.<seq>，避免并发写同一文件导致内容交错 */
@@ -1710,12 +1642,6 @@ int init_kvengine(void) {
     if (kvs_embedding_init() != 0) {
         KVS_LOGW("Init", "embedding 模型初始化失败，SETV/GETV 将不可用");
     }
-    // 创建 / 打开增量 AOF 文件；io_uring 与无锁队列由宏/配置独立组合
-#if ENABLE_IO_URING_AOF
-    if (aof_io_uring_init(g_kvs_config.log_file) != 0) {
-        KVS_LOGW("Init", "错误：io_uring AOF 子系统初始化失败，将无法使用 io_uring 增量写盘");
-    }
-#else
     FILE* log_file = fopen(g_kvs_config.log_file, "a");
     if (log_file == NULL) {
         KVS_LOGW("Init", "警告：无法创建增量持久化日志文件 '%s'", g_kvs_config.log_file);
@@ -1723,8 +1649,7 @@ int init_kvengine(void) {
         fclose(log_file);
         KVS_LOGN("Init", "增量持久化日志文件 '%s' 已就绪", g_kvs_config.log_file);
     }
-#endif
-    /* aof_async_queue：仅决定是否起写线程 + SPSC 环；写盘走 fwrite 或 io_uring 由 ENABLE_IO_URING_AOF 决定 */
+    /* aof_async_queue：决定是否起写线程 */
     if (g_kvs_config.appendonly && g_kvs_config.aof_async_queue)
         aof_writer_start();
 
@@ -1907,9 +1832,7 @@ void load_kv_data() {
 }
 
 void dest_kvengine(void) {
-#if !ENABLE_IO_URING_AOF
     aof_writer_stop_join();
-#endif
 
     kvs_vector_collect_destroy(&g_kvs_vector_collect);
 
@@ -1934,10 +1857,6 @@ void dest_kvengine(void) {
 #endif
 
 
-#if ENABLE_IO_URING_AOF
-    /* 关闭 io_uring AOF 子系统，确保所有 I/O 任务完成且内存释放干净 */
-    aof_io_uring_shutdown();
-#endif
 }
 
 static int kvs_slave_initial_sync(void) {
