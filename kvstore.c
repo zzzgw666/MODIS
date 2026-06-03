@@ -54,12 +54,14 @@ static kvs_vector_collect_t g_kvs_vector_collect;
 // 假设你的自定义长度函数声明（无需实现）
 int get_sub_string_totalLength(char* s);
 
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 /*
@@ -1152,14 +1154,146 @@ int kvs_protocol_Execute(kvs_str_t* tokens, int count, kvs_str_t** presponse) {
 }
 /********************************************************************************************************* */
 
-/* 增量 AOF：SPSC 无锁环队 + 单写线程长驻 fopen ab，热路径只入队 */
+/* 增量 AOF 共享状态 */
+static _Atomic int      g_aof_writer_stop;
+static pthread_t        g_aof_writer_td;
+static int              g_aof_writer_join_needed;
+
+#if !ENABLE_IO_URING_AOF
+/* ========== ring buffer + writev 异步落盘 ========== */
+
+#define AOF_RING_CAP (1u << 20)  /* 1MB, must be power of 2 */
+
+static char             g_aof_ring[AOF_RING_CAP];
+static _Atomic size_t   g_aof_ring_head;  /* consumer read pos */
+static _Atomic size_t   g_aof_ring_tail;  /* producer write pos */
+
+/* copy len bytes from src into ring at pos, handling wrap; return new pos */
+static inline size_t ring_write(char *ring, size_t cap, size_t pos,
+                                const void *src, size_t len)
+{
+    size_t rem = cap - pos;
+    if (rem >= len) {
+        memcpy(ring + pos, src, len);
+        return pos + len;
+    }
+    memcpy(ring + pos, src, rem);
+    memcpy(ring, (const char *)src + rem, len - rem);
+    return len - rem;
+}
+
+static void aof_ring_enqueue(kvs_str_t *m)
+{
+    size_t len = (size_t)m->len;
+    const size_t mask = AOF_RING_CAP - 1;
+
+    for (;;) {
+        size_t h = atomic_load_explicit(&g_aof_ring_head, memory_order_acquire);
+        size_t t = atomic_load_explicit(&g_aof_ring_tail, memory_order_relaxed);
+        if (t + len - h <= AOF_RING_CAP) break;
+        struct timespec ts = {0, 1000};
+        nanosleep(&ts, NULL);
+    }
+
+    size_t t = atomic_load_explicit(&g_aof_ring_tail, memory_order_relaxed);
+    ring_write(g_aof_ring, AOF_RING_CAP, t & mask, m->buf, len);
+    atomic_store_explicit(&g_aof_ring_tail, t + len, memory_order_release);
+}
+
+static void* aof_writer_thread(void *arg)
+{
+    (void)arg;
+    int fd = open(g_kvs_config.log_file, O_WRONLY | O_APPEND | O_CREAT, 0644);
+    if (fd < 0) {
+        KVS_LOGW_ERRNO("AOF", "异步写盘线程打开日志失败");
+        return NULL;
+    }
+
+    const size_t mask = AOF_RING_CAP - 1;
+
+    for (;;) {
+        size_t h = atomic_load_explicit(&g_aof_ring_head, memory_order_relaxed);
+        size_t t = atomic_load_explicit(&g_aof_ring_tail, memory_order_acquire);
+
+        if (h == t) {
+            if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire))
+                break;
+            struct timespec ts = {0, 100000};
+            nanosleep(&ts, NULL);
+            continue;
+        }
+
+        /* gather: 1~2 iovec from ring buffer */
+        size_t avail = t - h;
+        size_t hpos = h & mask;
+        size_t rem = AOF_RING_CAP - hpos;
+
+        struct iovec iov[2];
+        int iovcnt;
+        iov[0].iov_base = g_aof_ring + hpos;
+        iov[0].iov_len  = rem < avail ? rem : avail;
+        iovcnt = 1;
+        if (rem < avail) {
+            iov[1].iov_base = g_aof_ring;
+            iov[1].iov_len  = avail - rem;
+            iovcnt = 2;
+        }
+
+        ssize_t wr;
+        do {
+            wr = writev(fd, iov, iovcnt);
+        } while (wr < 0 && errno == EINTR);
+
+        if (wr <= 0) {
+            KVS_LOGW_ERRNO("AOF", "writev 失败");
+            break;
+        }
+        atomic_store_explicit(&g_aof_ring_head, h + (size_t)wr, memory_order_release);
+    }
+
+    /* drain remaining before exit */
+    for (;;) {
+        size_t h = atomic_load_explicit(&g_aof_ring_head, memory_order_relaxed);
+        size_t t = atomic_load_explicit(&g_aof_ring_tail, memory_order_acquire);
+        if (h == t) break;
+
+        size_t avail = t - h;
+        size_t hpos = h & mask;
+        size_t rem = AOF_RING_CAP - hpos;
+
+        struct iovec iov[2];
+        int iovcnt;
+        iov[0].iov_base = g_aof_ring + hpos;
+        iov[0].iov_len  = rem < avail ? rem : avail;
+        iovcnt = 1;
+        if (rem < avail) {
+            iov[1].iov_base = g_aof_ring;
+            iov[1].iov_len  = avail - rem;
+            iovcnt = 2;
+        }
+
+        ssize_t wr;
+        do {
+            wr = writev(fd, iov, iovcnt);
+        } while (wr < 0 && errno == EINTR);
+
+        if (wr <= 0) break;
+        atomic_store_explicit(&g_aof_ring_head, h + (size_t)wr, memory_order_release);
+    }
+
+    fsync(fd);
+    close(fd);
+    return NULL;
+}
+
+#else /* ENABLE_IO_URING_AOF */
+
+/* ========== SPSC 无锁队列 + io_uring 单条提交 ========== */
+
 #define AOF_Q_CAP 65536u
 static kvs_str_t* g_aof_q[AOF_Q_CAP];
 static _Atomic size_t g_aof_q_head;
 static _Atomic size_t g_aof_q_tail;
-static _Atomic int g_aof_writer_stop;
-static pthread_t g_aof_writer_td;
-static int g_aof_writer_join_needed;
 
 static void aof_q_enqueue(kvs_str_t* m) {
     const size_t mask = AOF_Q_CAP - 1u;
@@ -1177,62 +1311,31 @@ static void aof_q_enqueue(kvs_str_t* m) {
     }
 }
 
-#define AOF_FLUSH_BATCH 500
-
 static void* aof_writer_thread(void* arg) {
     (void)arg;
-#if !ENABLE_IO_URING_AOF
-    FILE* fp = fopen(g_kvs_config.log_file, "ab");
-    if (fp == NULL) {
-        KVS_LOGW_ERRNO("AOF", "异步写盘线程打开日志失败");
-        return NULL;
-    }
-#endif
     const size_t mask = AOF_Q_CAP - 1u;
-    int batch_cnt = 0;
     for (;;) {
         size_t h = atomic_load_explicit(&g_aof_q_head, memory_order_relaxed);
         size_t t = atomic_load_explicit(&g_aof_q_tail, memory_order_acquire);
         if (h == t) {
-            if (batch_cnt > 0) {
-#if !ENABLE_IO_URING_AOF
-                fflush(fp);
-#endif
-                batch_cnt = 0;
-            }
-            if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire)) {
+            if (atomic_load_explicit(&g_aof_writer_stop, memory_order_acquire))
                 break;
-            }
-#if ENABLE_IO_URING_AOF
             aof_io_uring_poll_completions();
-#endif
             struct timespec ts = {0, 100000};
             nanosleep(&ts, NULL);
             continue;
         }
         kvs_str_t* m = g_aof_q[h & mask];
         atomic_store_explicit(&g_aof_q_head, h + 1u, memory_order_release);
-        if (m != NULL && m->buf != NULL && m->len > 0) {
-#if ENABLE_IO_URING_AOF
+        if (m != NULL && m->buf != NULL && m->len > 0)
             (void)aof_io_uring_submit(m->buf, (size_t)m->len);
-#else
-            fwrite(m->buf, 1, (size_t)m->len, fp);
-            if (++batch_cnt >= AOF_FLUSH_BATCH) {
-                fflush(fp);
-                batch_cnt = 0;
-            }
-#endif
-        }
         kvs_str_free(m);
     }
-#if !ENABLE_IO_URING_AOF
-    if (batch_cnt > 0) fflush(fp);
-    fclose(fp);
-#else
     aof_io_uring_poll_completions();
-#endif
     return NULL;
 }
+
+#endif /* ENABLE_IO_URING_AOF */
 
 // static void* aof_writer_thread(void* arg) {
 //     (void)arg;
@@ -1265,8 +1368,13 @@ static void* aof_writer_thread(void* arg) {
 static void aof_writer_start(void) {
     if (!g_kvs_config.appendonly || !g_kvs_config.aof_async_queue || g_aof_writer_join_needed)
         return;
+#if !ENABLE_IO_URING_AOF
+    atomic_store(&g_aof_ring_head, 0);
+    atomic_store(&g_aof_ring_tail, 0);
+#else
     atomic_store(&g_aof_q_head, 0);
     atomic_store(&g_aof_q_tail, 0);
+#endif
     atomic_store(&g_aof_writer_stop, 0);
     if (pthread_create(&g_aof_writer_td, NULL, aof_writer_thread, NULL) != 0) {
         KVS_LOGW_ERRNO("AOF", "异步写盘线程创建失败，将退回同步 fwrite");
@@ -1283,7 +1391,7 @@ static void aof_writer_stop_join(void) {
     g_aof_writer_join_needed = 0;
 }
 
-/* 接管 msg 所有权：成功入队后由写线程 destory；否则在此同步写并释放 */
+/* 接管 msg 所有权：成功入队后由写线程 destroy；否则在此同步写并释放 */
 static void aof_async_submit(kvs_str_t* m) {
     if (m == NULL)
         return;
@@ -1292,7 +1400,12 @@ static void aof_async_submit(kvs_str_t* m) {
         kvs_str_free(m);
         return;
     }
+#if !ENABLE_IO_URING_AOF
+    aof_ring_enqueue(m);
+    kvs_str_free(m);
+#else
     aof_q_enqueue(m);
+#endif
 }
 
 /* fclose/fflush 之后调用：把已进入内核的文件数据刷到磁盘 */
